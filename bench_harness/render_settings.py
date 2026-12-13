@@ -24,7 +24,9 @@ def model_block(role, is_embedding=False):
         block["auth_method"] = "api_key"
         block["api_key"] = "ollama"
     else:
-        if role.get("base_url_env"):
+        if role.get("base_url"):
+            block["api_base"] = role["base_url"]
+        elif role.get("base_url_env"):
             block["api_base"] = "${" + role["base_url_env"] + "}"
         block["auth_method"] = "api_key"
         block["api_key"] = "${GRAPHRAG_API_KEY}"

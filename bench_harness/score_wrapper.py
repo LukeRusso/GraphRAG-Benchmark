@@ -37,9 +37,10 @@ def run_driver(bench_root, python, module, args, results_file, output_file, extr
         "--model", args.judge_model,
         "--data_file", str(results_file),
         "--output_file", str(output_file),
-        "--timeout", str(args.timeout),
         *extra,
     ]
+    if module == "Evaluation.generation_eval":
+        cmd += ["--timeout", str(args.timeout)]
     if args.judge_mode == "ollama":
         cmd += ["--base_url", args.base_url]
     subprocess.run(cmd, cwd=bench_root, check=True)

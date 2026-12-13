@@ -115,11 +115,12 @@ async def main_async(args):
                 record = json.loads(line)
                 done[record["id"]] = record
 
-    results = []
-    with args.sidecar.open("a") as sidecar:
-        for question in questions:
-            if question["id"] in done:
-                continue
+    semaphore = asyncio.Semaphore(args.concurrency)
+    write_lock = asyncio.Lock()
+
+    async def answer(question):
+        """Answer one question under the concurrency semaphore and record it."""
+        async with semaphore:
             started = time.time()
             response, context_data = await run_question(
                 args.mode, config, tables, question["question"],
@@ -134,21 +135,23 @@ async def main_async(args):
                 "context_chars": sum(len(p) for p in pieces),
                 "context_ids": ids,
             }
-            sidecar.write(json.dumps(sidecar_record) + "\n")
-            sidecar.flush()
-            results.append(
-                {
-                    "id": question["id"],
-                    "question": question["question"],
-                    "source": question["source"],
-                    "context": pieces,
-                    "evidence": question.get("evidence"),
-                    "question_type": question.get("question_type"),
-                    "generated_answer": response_text(response),
-                    "ground_truth": question.get("answer"),
-                }
-            )
+            async with write_lock:
+                sidecar.write(json.dumps(sidecar_record) + "\n")
+                sidecar.flush()
             print(f"answered {question['id']} ({args.mode})", flush=True)
+            return {
+                "id": question["id"],
+                "question": question["question"],
+                "source": question["source"],
+                "context": pieces,
+                "evidence": question.get("evidence"),
+                "question_type": question.get("question_type"),
+                "generated_answer": response_text(response),
+                "ground_truth": question.get("answer"),
+            }
+
+    pending = [q for q in questions if q["id"] not in done]
+    results = await asyncio.gather(*(answer(q) for q in pending))
 
     all_records = {}
     for line in args.sidecar.read_text().splitlines():
@@ -182,6 +185,7 @@ def main(argv=None):
     parser.add_argument("--community-level", type=int, default=2)
     parser.add_argument("--response-type", default="multiple paragraphs")
     parser.add_argument("--max-questions", type=int, default=None)
+    parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--results", required=True, type=Path)
     parser.add_argument("--sidecar", required=True, type=Path)
     args = parser.parse_args(argv)

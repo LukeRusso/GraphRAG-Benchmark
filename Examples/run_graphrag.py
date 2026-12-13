@@ -1,0 +1,195 @@
+"""Run microsoft/graphrag against GraphRAG-Bench questions for one corpus.
+
+Loads a built index snapshot through GraphRAG's query API and writes Bench-schema
+results plus an id/timing sidecar, resuming from any existing sidecar.
+"""
+
+
+def load_snapshot(output_dir):
+    """Load the index parquet tables from a GraphRAG output directory."""
+    import pandas as pd
+
+    tables = {}
+    for name in ("entities", "relationships", "communities", "community_reports", "text_units"):
+        tables[name] = pd.read_parquet(output_dir / f"{name}.parquet")
+    covariates_path = output_dir / "covariates.parquet"
+    tables["covariates"] = pd.read_parquet(covariates_path) if covariates_path.exists() else None
+    return tables
+
+
+def render_context(context_data):
+    """Render context_data into (pieces, ids) with retrieval order preserved."""
+    pieces = []
+    ids = {}
+    if context_data is None:
+        return pieces, ids
+    if isinstance(context_data, str):
+        return [context_data], ids
+    items = context_data.items() if isinstance(context_data, dict) else enumerate(context_data)
+    for name, frame in items:
+        if frame is None:
+            continue
+        if hasattr(frame, "columns"):
+            if "id" in frame.columns:
+                ids[str(name)] = [str(v) for v in frame["id"].tolist()]
+            for row in frame.to_dict("records"):
+                parts = [
+                    f"{k}: {v}"
+                    for k, v in row.items()
+                    if isinstance(v, str) and v.strip()
+                ]
+                if parts:
+                    pieces.append(f"[{name}] " + " | ".join(parts))
+        elif isinstance(frame, str) and frame.strip():
+            pieces.append(frame)
+    return pieces, ids
+
+
+def response_text(response):
+    """Return a response value as plain text."""
+    if isinstance(response, str):
+        return response
+    import json
+
+    return json.dumps(response, default=str)
+
+
+async def run_question(mode, config, tables, question, community_level, response_type):
+    """Answer one question in the given mode; return (response, context_data)."""
+    from graphrag.api.query import basic_search, global_search, local_search
+
+    if mode == "local":
+        return await local_search(
+            config=config,
+            entities=tables["entities"],
+            communities=tables["communities"],
+            community_reports=tables["community_reports"],
+            text_units=tables["text_units"],
+            relationships=tables["relationships"],
+            covariates=tables["covariates"],
+            community_level=community_level,
+            response_type=response_type,
+            query=question,
+        )
+    if mode == "global":
+        return await global_search(
+            config=config,
+            entities=tables["entities"],
+            communities=tables["communities"],
+            community_reports=tables["community_reports"],
+            community_level=community_level,
+            dynamic_community_selection=False,
+            response_type=response_type,
+            query=question,
+        )
+    return await basic_search(
+        config=config,
+        text_units=tables["text_units"],
+        response_type=response_type,
+        query=question,
+    )
+
+
+async def main_async(args):
+    """Run all pending questions for one corpus and mode."""
+    import asyncio
+    import json
+    import time
+    from pathlib import Path
+
+    import pandas as pd
+    from graphrag.config.load_config import load_config
+
+    if not args.root.exists():
+        raise SystemExit(f"project root not found: {args.root}")
+    config = load_config(args.root)
+    tables = load_snapshot(args.root / "output")
+    questions = [q for q in json.loads(args.questions_file.read_text()) if q["source"] == args.corpus]
+    if args.max_questions:
+        questions = questions[: args.max_questions]
+
+    done = {}
+    if args.sidecar.exists():
+        for line in args.sidecar.read_text().splitlines():
+            if line.strip():
+                record = json.loads(line)
+                done[record["id"]] = record
+
+    results = []
+    with args.sidecar.open("a") as sidecar:
+        for question in questions:
+            if question["id"] in done:
+                continue
+            started = time.time()
+            response, context_data = await run_question(
+                args.mode, config, tables, question["question"],
+                args.community_level, args.response_type,
+            )
+            pieces, ids = render_context(context_data)
+            sidecar_record = {
+                "id": question["id"],
+                "mode": args.mode,
+                "elapsed_s": round(time.time() - started, 3),
+                "context_pieces": len(pieces),
+                "context_chars": sum(len(p) for p in pieces),
+                "context_ids": ids,
+            }
+            sidecar.write(json.dumps(sidecar_record) + "\n")
+            sidecar.flush()
+            results.append(
+                {
+                    "id": question["id"],
+                    "question": question["question"],
+                    "source": question["source"],
+                    "context": pieces,
+                    "evidence": question.get("evidence"),
+                    "question_type": question.get("question_type"),
+                    "generated_answer": response_text(response),
+                    "ground_truth": question.get("answer"),
+                }
+            )
+            print(f"answered {question['id']} ({args.mode})", flush=True)
+
+    all_records = {}
+    for line in args.sidecar.read_text().splitlines():
+        if line.strip():
+            record = json.loads(line)
+            all_records[record["id"]] = record
+    final = []
+    by_id = {r["id"]: r for r in results}
+    for question in questions:
+        if question["id"] in by_id:
+            final.append(by_id[question["id"]])
+        elif question["id"] in all_records and args.results.exists():
+            existing = {r["id"]: r for r in json.loads(args.results.read_text())}
+            if question["id"] in existing:
+                final.append(existing[question["id"]])
+    args.results.parent.mkdir(parents=True, exist_ok=True)
+    args.results.write_text(json.dumps(final, indent=2, ensure_ascii=False))
+    print(f"wrote {len(final)} results to {args.results}")
+
+
+def main(argv=None):
+    """Parse arguments and run the runner."""
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--corpus", required=True)
+    parser.add_argument("--questions-file", required=True, type=Path)
+    parser.add_argument("--mode", choices=["local", "global", "basic"], default="local")
+    parser.add_argument("--community-level", type=int, default=2)
+    parser.add_argument("--response-type", default="multiple paragraphs")
+    parser.add_argument("--max-questions", type=int, default=None)
+    parser.add_argument("--results", required=True, type=Path)
+    parser.add_argument("--sidecar", required=True, type=Path)
+    args = parser.parse_args(argv)
+
+    import asyncio
+
+    asyncio.run(main_async(args))
+
+
+if __name__ == "__main__":
+    main()

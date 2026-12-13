@@ -1,0 +1,24 @@
+profile: api
+roles:
+  extraction:
+    provider: openai
+    base_url_env: "GRAPHRAG_LLM_BASE_URL"
+    model: "gpt-4o-mini"
+    temperature: 0.0
+  reader:
+    provider: openai
+    base_url_env: "GRAPHRAG_LLM_BASE_URL"
+    model: "gpt-4o-mini"
+    temperature: 0.7
+  embedding:
+    provider: openai
+    base_url_env: "GRAPHRAG_EMBEDDING_BASE_URL"
+    model: "text-embedding-3-small"
+indexing:
+  chunk_size: 1000
+  chunk_overlap: 100
+  max_cluster_size: 10
+  community_report_max_length: 2000
+  community_report_max_input_length: 8000
+  summarize_descriptions_max_length: 500
+  cluster_algorithm: "Leiden"

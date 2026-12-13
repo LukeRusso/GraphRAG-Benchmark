@@ -4,17 +4,19 @@ import asyncio
 from typing import Optional
 
 class OllamaClient:
-    def __init__(self, base_url: str = "http://localhost:11434"):
+    def __init__(self, base_url: str = "http://localhost:11434", timeout: float = 180):
         self.base_url = base_url.rstrip('/')
         self.session = None
+        self.timeout = timeout
     
     async def _get_session(self):
         if self.session is None:
             # Increase timeout to accommodate long LLM responses
+            # Configurable from the command line (--timeout); the released code fixed 180 s total, 120 s read
             timeout = aiohttp.ClientTimeout(
-                total=180,      # Total timeout: 3 minutes
+                total=self.timeout,
                 connect=15,     # Connection timeout: 15 seconds
-                sock_read=120   # Read timeout: 2 minutes
+                sock_read=self.timeout
             )
             # Configure connection pool limits
             connector = aiohttp.TCPConnector(

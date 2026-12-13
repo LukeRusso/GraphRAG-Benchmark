@@ -4,7 +4,7 @@ from typing import List, Dict, Optional, Union
 import re
 from langchain_core.language_models import BaseLanguageModel
 from langchain_core.callbacks import Callbacks
-from Evaluation.metrics.utils import JSONHandler
+from Evaluation.metrics.utils import JSONHandler, strict_json_loads
 
 STATEMENT_GENERATOR_PROMPT = """
 Given a question and an answer, analyze the complexity of each sentence in the answer. Break down each sentence into one or more fully understandable statements. Ensure that no pronouns are used in any statement. Format the outputs in JSON.
@@ -164,14 +164,11 @@ async def _evaluate_statements(
     for _ in range(max_retries + 1):
         try:
             response = await llm.ainvoke(prompt, config={"callbacks": callbacks})
-            parsed = await parser.parse_with_fallbacks(
-                response.content,
-                llm=llm if self_healing else None,
-                callbacks=callbacks
-            )
+            # Valid JSON only (no repair); an unreadable response is retried, then left missing
+            parsed = strict_json_loads(response.content)
             return _validate_verdicts(
                 parsed if isinstance(parsed, list) else [parsed]
-            )        
+            )
         except Exception:
             continue
 
@@ -193,15 +190,15 @@ def _validate_verdicts(verdicts: Union[List, Dict]) -> List[Dict]:
         if not isinstance(item, dict):
             continue
         try:
+            # Only statement and verdict are used in the score; reason is optional.
             if (
                 "statement" in item
                 and "verdict" in item and item["verdict"] in {0, 1}
-                and "reason" in item
             ):
                 valid.append({
                     "statement": str(item["statement"]),
                     "verdict": int(item["verdict"]),
-                    "reason": str(item["reason"])
+                    "reason": str(item.get("reason", ""))
                 })
         except (TypeError, ValueError):
             continue

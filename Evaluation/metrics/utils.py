@@ -127,3 +127,29 @@ Invalid output was:
             except Exception:
                 continue
         return [] if key else {}
+
+
+_WHOLE_FENCE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", re.S)
+_FENCED_BLOCK = re.compile(r"```(?:json)?\s*\n(.*?)\n?\s*```", re.S)
+
+
+def strict_json_loads(text: str) -> Any:
+    """
+    Parse valid JSON without repairing it.
+    Accepts the whole response, the whole response inside one code fence,
+    or exactly one fenced block after prose. Raises ValueError otherwise,
+    so callers can record the score as missing instead of guessing.
+    """
+    text = text or ""
+    match = _WHOLE_FENCE.match(text)
+    try:
+        return json.loads(match.group(1) if match else text)
+    except (json.JSONDecodeError, TypeError):
+        pass
+    blocks = _FENCED_BLOCK.findall(text)
+    if len(blocks) == 1:
+        try:
+            return json.loads(blocks[0])
+        except (json.JSONDecodeError, TypeError):
+            pass
+    raise ValueError("judge response is not valid JSON")

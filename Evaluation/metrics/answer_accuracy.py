@@ -7,7 +7,7 @@ from langchain_core.language_models import BaseLanguageModel
 import re
 from langchain_core.embeddings import Embeddings
 from langchain_core.callbacks import Callbacks
-from Evaluation.metrics.utils import JSONHandler
+from Evaluation.metrics.utils import JSONHandler, strict_json_loads
 
 # Define necessary Pydantic models
 class StatementsWithReason(BaseModel):
@@ -168,7 +168,9 @@ async def compute_answer_correctness(
         embeddings, answer, ground_truth
     ) if weights[1] != 0 else 0.0
 
-    # Combine scores using weighted average
+    # Combine scores using weighted average; a missing part makes the whole score missing
+    if np.isnan(factuality_score) or np.isnan(similarity_score):
+        return np.nan
     return float(np.average([factuality_score, similarity_score], weights=weights))
 
 async def generate_statements(
@@ -219,15 +221,28 @@ async def calculate_factuality(
         ground_truth=json.dumps(gt_stmts)
     )
     response = await llm.ainvoke(prompt, config={"callbacks": callbacks})
-    
+
+    # A response we cannot read is a missing score (NaN), not factuality 0.
     try:
-        classification = ClassificationWithReason(**json.loads(response.content))
-        tp = len(classification.TP)
-        fp = len(classification.FP)
-        fn = len(classification.FN)
-        return fbeta_score(tp, fp, fn, beta)
-    except (json.JSONDecodeError, TypeError):
-        return 0.0  # Return minimum score on failure
+        parsed = strict_json_loads(response.content)
+    except ValueError:
+        return np.nan
+    if not isinstance(parsed, dict):
+        return np.nan
+    counts = []
+    for key in ("TP", "FP", "FN"):
+        items = parsed.get(key)
+        # Each entry must be a statement object (reason optional) or a statement string.
+        if not isinstance(items, list) or not all(_is_statement(item) for item in items):
+            return np.nan
+        counts.append(len(items))
+    tp, fp, fn = counts
+    return fbeta_score(tp, fp, fn, beta)
+
+def _is_statement(item) -> bool:
+    if isinstance(item, str):
+        return bool(item.strip())
+    return isinstance(item, dict) and isinstance(item.get("statement"), str) and bool(item["statement"].strip())
 
 async def calculate_semantic_similarity(
     embeddings: Embeddings, answer: str, ground_truth: str

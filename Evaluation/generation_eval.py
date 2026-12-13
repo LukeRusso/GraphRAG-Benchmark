@@ -1,9 +1,11 @@
 import asyncio
 import argparse
+import contextvars
 import json
 import numpy as np
 import os
-from typing import Dict, List, Tuple, Any
+import time
+from typing import Dict, List, Tuple, Any, Optional
 from langchain_core.language_models import BaseLanguageModel
 from langchain_core.embeddings import Embeddings
 from datasets import Dataset
@@ -15,15 +17,51 @@ from Evaluation.llm import OllamaClient, OllamaWrapper
 
 SEED = 42
 
+# Which sample and metric a judge call belongs to, for the raw response log.
+_current_sample = contextvars.ContextVar("current_sample", default=None)
+_current_metric = contextvars.ContextVar("current_metric", default=None)
+
+
+class LoggingLLM:
+    """Wraps the judge and appends every call's raw response, duration and error to a JSONL file."""
+
+    def __init__(self, llm: Any, path: str):
+        self.llm = llm
+        self.path = path
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+
+    async def ainvoke(self, *args, **kwargs):
+        start = time.monotonic()
+        record = {"sample_id": _current_sample.get(), "metric": _current_metric.get(), "content": None, "error": None}
+        try:
+            response = await self.llm.ainvoke(*args, **kwargs)
+            record["content"] = response.content
+            return response
+        except Exception as e:
+            record["error"] = f"{type(e).__name__}: {e}"
+            raise
+        finally:
+            record["seconds"] = round(time.monotonic() - start, 3)
+            with open(self.path, "a") as f:
+                f.write(json.dumps(record) + "\n")
+
+    async def close(self):
+        if hasattr(self.llm, "close"):
+            await self.llm.close()
+
+
 async def evaluate_dataset(
     dataset: Dataset,
     metrics: List[str],
     llm: Any,
     embeddings: Embeddings,
     max_concurrent: int = 3,  # Limit concurrent evaluations
-    detailed_output: bool = False
+    detailed_output: bool = False,
+    counts_out: Optional[Dict[str, Dict[str, int]]] = None
 ) -> Dict[str, Any]:
-    """Evaluate the metric scores on the entire dataset."""
+    """Evaluate the metric scores on the entire dataset.
+    If counts_out is given, it receives {metric: {"scored": n, "missing": m}} so averages can be reported with
+    how many answers they cover."""
     results = {metric: [] for metric in metrics}
     detailed_results = [] if detailed_output else None
     
@@ -40,6 +78,7 @@ async def evaluate_dataset(
     
     async def evaluate_with_semaphore(i):
         async with semaphore:
+            _current_sample.set(ids[i])
             sample_metrics = await evaluate_sample(
                 question=questions[i],
                 answer=answers[i],
@@ -89,8 +128,11 @@ async def evaluate_dataset(
             print(f"❌ Sample failed: {e}")
             completed += 1
     
-    avg_results = {metric: np.nanmean(scores) for metric, scores in results.items()}
-    
+    avg_results = {metric: np.nanmean(scores) if scores else np.nan for metric, scores in results.items()}
+    if counts_out is not None:
+        for metric, scores in results.items():
+            counts_out[metric] = {"scored": len(scores), "missing": total_samples - len(scores)}
+
     if detailed_output:
         return {
             "average_scores": avg_results,
@@ -130,11 +172,20 @@ async def evaluate_sample(
             question, answer, contexts, llm
         )
     
-    task_results = await asyncio.gather(*tasks.values())
-    
+    async def run_metric(metric, coro):
+        # One metric failing (schema error, timeout) records that metric as missing; the others are kept.
+        _current_metric.set(metric)
+        try:
+            return await coro
+        except Exception as e:
+            print(f"⚠️ {metric} failed, recorded as missing: {type(e).__name__}: {e}")
+            return np.nan
+
+    task_results = await asyncio.gather(*(run_metric(m, c) for m, c in tasks.items()))
+
     for i, metric in enumerate(tasks.keys()):
         results[metric] = task_results[i]
-    
+
     return results
 
 async def main(args: argparse.Namespace):
@@ -156,8 +207,8 @@ async def main(args: argparse.Namespace):
             base_url=args.base_url,
             api_key=SecretStr(api_key),
             temperature=0.0,
-            max_retries=3,
-            timeout=30,
+            max_retries=args.max_retries,
+            timeout=args.timeout,
             model_kwargs={
                 "top_p": 1,
                 "seed": SEED,
@@ -170,7 +221,7 @@ async def main(args: argparse.Namespace):
         embedding = HuggingFaceBgeEmbeddings(model_name=args.embedding_model)
     
     elif args.mode == "ollama":
-        ollama_client = OllamaClient(base_url=args.base_url)
+        ollama_client = OllamaClient(base_url=args.base_url, timeout=args.timeout)
         llm = OllamaWrapper(
             ollama_client,
             args.model,
@@ -188,6 +239,9 @@ async def main(args: argparse.Namespace):
     
     else:
         raise ValueError(f"Invalid mode: {args.mode}")
+
+    if args.raw_log:
+        llm = LoggingLLM(llm, args.raw_log)
 
     # Load evaluation data
     print(f"Loading evaluation data from {args.data_file}...")
@@ -211,7 +265,8 @@ async def main(args: argparse.Namespace):
         grouped_data[q_type].append(item)
     
     all_results = {}
-    
+    all_counts = {}
+
     # Evaluate each found question type (only those in metric_config)
     for question_type in list(grouped_data.keys()):
         # Skip types not defined in metric_config
@@ -246,22 +301,24 @@ async def main(args: argparse.Namespace):
             dataset = dataset.select([i for i in list(range(args.num_samples))])
 
         # Perform evaluation
+        counts = {}
         results = await evaluate_dataset(
             dataset=dataset,
             metrics=metric_config[question_type],
-            llm=llm, 
+            llm=llm,
             embeddings=embedding,
-            detailed_output=args.detailed_output
+            max_concurrent=args.max_concurrent,
+            detailed_output=args.detailed_output,
+            counts_out=counts
         )
-        
+
         all_results[question_type] = results
+        all_counts[question_type] = counts
         print(f"\nResults for {question_type}:")
-        if args.detailed_output:
-            for metric, score in results["average_scores"].items():
-                print(f"  {metric}: {score:.4f}")
-        else:
-            for metric, score in results.items():
-                print(f"  {metric}: {score:.4f}")
+        averages = results["average_scores"] if args.detailed_output else results
+        for metric, score in averages.items():
+            c = counts[metric]
+            print(f"  {metric}: {score:.4f}  (scored {c['scored']}, missing {c['missing']})")
     
     # Save final results
     if args.output_file:
@@ -269,6 +326,11 @@ async def main(args: argparse.Namespace):
         os.makedirs(os.path.dirname(args.output_file), exist_ok=True)
         with open(args.output_file, 'w') as f:
             json.dump(all_results, f, indent=2)
+        # Missing counts go in a separate file so the results format stays as before.
+        counts_file = os.path.splitext(args.output_file)[0] + "_counts.json"
+        with open(counts_file, 'w') as f:
+            json.dump(all_counts, f, indent=2)
+        print(f"Saved scored/missing counts to {counts_file}")
     await llm.close() if args.mode == "ollama" else None
     print('\nEvaluation complete.')
 
@@ -333,6 +395,34 @@ if __name__ == "__main__":
         "--detailed_output",
         action="store_true",
         help="Whether to include detailed output"
+    )
+
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=180,
+        help="Judge request timeout in seconds (the released code used 30 s for API mode)"
+    )
+
+    parser.add_argument(
+        "--max_retries",
+        type=int,
+        default=3,
+        help="Judge request retries (API mode)"
+    )
+
+    parser.add_argument(
+        "--max_concurrent",
+        type=int,
+        default=3,
+        help="Samples evaluated concurrently"
+    )
+
+    parser.add_argument(
+        "--raw_log",
+        type=str,
+        default=None,
+        help="Optional JSONL file that receives every raw judge response, its duration and any error"
     )
     
     args = parser.parse_args()

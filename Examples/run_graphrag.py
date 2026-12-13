@@ -115,6 +115,7 @@ async def main_async(args):
                 record = json.loads(line)
                 done[record["id"]] = record
 
+    sidecar = args.sidecar.open("a")
     semaphore = asyncio.Semaphore(args.concurrency)
     write_lock = asyncio.Lock()
 
@@ -152,6 +153,7 @@ async def main_async(args):
 
     pending = [q for q in questions if q["id"] not in done]
     results = await asyncio.gather(*(answer(q) for q in pending))
+    sidecar.close()
 
     all_records = {}
     for line in args.sidecar.read_text().splitlines():

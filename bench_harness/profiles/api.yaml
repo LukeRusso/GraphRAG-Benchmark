@@ -1,4 +1,5 @@
 profile: api
+llm_concurrent_requests: 10
 roles:
   extraction:
     provider: openai

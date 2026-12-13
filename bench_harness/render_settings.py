@@ -33,6 +33,7 @@ def render(profile):
     idx = profile["indexing"]
     roles = profile["roles"]
     return {
+        "concurrent_requests": profile.get("llm_concurrent_requests", 1),
         "completion_models": {
             "extraction_model": model_block(roles["extraction"]),
             "reader_model": model_block(roles["reader"]),

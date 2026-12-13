@@ -1,4 +1,5 @@
 profile: local
+llm_concurrent_requests: 1
 roles:
   extraction:
     provider: ollama

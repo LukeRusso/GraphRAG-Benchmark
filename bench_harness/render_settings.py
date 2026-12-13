@@ -8,12 +8,15 @@ variable name, never written into the file.
 
 def model_block(role, is_embedding=False):
     """Return one completion/embedding model settings block for a profile role."""
+    call_args = {"temperature": role.get("temperature", 0.0)}
+    if role.get("max_tokens"):
+        call_args["max_tokens"] = role["max_tokens"]
     block = {
         "type": "litellm",
         "model_provider": role["provider"],
         "model": role["model"],
-        "call_args": {"temperature": role.get("temperature", 0.0)},
-        "request_timeout": 600.0,
+        "call_args": call_args,
+        "request_timeout": role.get("request_timeout", 600.0),
         "retry": {"type": "exponential_backoff", "max_retries": 3},
     }
     if role["provider"] == "ollama":

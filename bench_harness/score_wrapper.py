@@ -41,8 +41,7 @@ def run_driver(bench_root, python, module, args, results_file, output_file, extr
     ]
     if module == "Evaluation.generation_eval":
         cmd += ["--timeout", str(args.timeout)]
-    if args.judge_mode == "ollama":
-        cmd += ["--base_url", args.base_url]
+    cmd += ["--base_url", args.base_url]
     subprocess.run(cmd, cwd=bench_root, check=True)
     return json.loads(output_file.read_text())
 

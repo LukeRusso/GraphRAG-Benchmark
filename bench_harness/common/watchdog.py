@@ -77,7 +77,7 @@ def ensure_orchestrated(session, command, done_marker):
         tmux_start(session, command)
         return
     logs = sorted(
-        (os.path.join(WORK, "logs", name) for name in os.listdir(f"{WORK}/logs") if name.startswith("index-") or name.startswith("run-")),
+        (os.path.join(WORK, "logs", name) for name in os.listdir(f"{WORK}/logs") if name.startswith(("index-", "run-", "score-"))),
         key=os.path.getmtime,
     )
     if not logs:
@@ -102,12 +102,30 @@ def main():
         f"--profile {BENCH_ROOT}/bench_harness/graphrag/profiles/vllm.yaml index",
         f"{WORK}/work/manifests/index-complete.json",
     )
-    if os.path.exists(f"{WORK}/work/manifests/index-complete.json"):
+    bench = (
+        f"cd {BENCH_ROOT} && GRAPHRAG_API_KEY=localdummy {PY} "
+        f"-m bench_harness.graphrag.orchestrate "
+        f"--profile {BENCH_ROOT}/bench_harness/graphrag/profiles/vllm.yaml"
+    )
+    manifests = f"{WORK}/work/manifests"
+    if os.path.exists(f"{manifests}/run-complete-global.json"):
+        ensure_orchestrated(
+            "bench-score",
+            f"{bench} score --mode local && {bench} score --mode global "
+            f"&& touch {manifests}/scores-complete.json",
+            f"{manifests}/scores-complete.json",
+        )
+    elif os.path.exists(f"{manifests}/run-complete-local.json"):
+        ensure_orchestrated(
+            "bench-global",
+            f"{bench} run --mode global",
+            f"{manifests}/run-complete-global.json",
+        )
+    elif os.path.exists(f"{manifests}/index-complete.json"):
         ensure_orchestrated(
             "bench-run",
-            f"cd {BENCH_ROOT} && GRAPHRAG_API_KEY=localdummy {PY} -m bench_harness.graphrag.orchestrate "
-            f"--profile {BENCH_ROOT}/bench_harness/graphrag/profiles/vllm.yaml run --mode local",
-            f"{WORK}/work/manifests/run-complete-local.json",
+            f"{bench} run --mode local",
+            f"{manifests}/run-complete-local.json",
         )
     log("ok")
 

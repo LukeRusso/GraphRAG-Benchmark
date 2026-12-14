@@ -102,7 +102,8 @@ def cmd_index(args):
     profile = load_profile(args.profile)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
-    for corpus in corpus_names(args.work):
+    corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
+    for corpus in corpora:
         _, variant = settings_for(profile, "metrics")
         index_dir = args.work / "indexes" / corpus / variant
         manifest_path = args.work / "manifests" / f"build-{corpus}-{variant}.json"
@@ -173,7 +174,8 @@ def cmd_run(args):
     results_dir = args.work / "results" / args.mode
     results_dir.mkdir(parents=True, exist_ok=True)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
-    for corpus in corpus_names(args.work):
+    corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
+    for corpus in corpora:
         index_dir = args.work / "indexes" / corpus / variant
         if not is_indexed(index_dir):
             print(f"skip unindexed {corpus} ({variant})")
@@ -224,6 +226,8 @@ def cmd_score(args):
     results_dir = args.work / "results" / args.mode
     for results in sorted(results_dir.glob("*.json")):
         corpus = results.stem
+        if getattr(args, "only", None) and corpus != args.only:
+            continue
         out_dir = args.work / "scores" / args.judge_label / args.mode / corpus
         if (out_dir / "summary.json").exists() and not args.force:
             print(f"skip scored {corpus}")
@@ -265,6 +269,180 @@ def cmd_status(args):
         print(f"{corpus:14s} index={indexed:8s} local={counts['local']:5d} global={counts['global']:5d} scored_local={scored}")
 
 
+def make_job(kind, corpus, profile_name, variant, depends_on=None, priority=100, params=None):
+    """Build one queue job dict with a deterministic id."""
+    import datetime
+
+    mode = (params or {}).get("mode", "")
+    suffix = f"-{mode}" if kind in ("run", "score") and mode else ""
+    if kind == "score":
+        suffix += f"-{(params or {}).get('judge_label', 'vllm-awq7b')}"
+    return {
+        "id": f"{kind}-{corpus}{suffix}-{variant}",
+        "kind": kind,
+        "corpus": corpus,
+        "profile": profile_name,
+        "variant": variant,
+        "depends_on": depends_on or [],
+        "priority": priority,
+        "attempts": 0,
+        "max_attempts": 3,
+        "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "params": params or {},
+    }
+
+
+def pipeline_jobs(args, corpora):
+    """Build the full index/run/score DAG for the given corpora."""
+    from bench_harness.common import queue as job_queue
+
+    profile = load_profile(args.profile)
+    _, variant = settings_for(profile, "metrics")
+    grouped = job_queue.list_jobs(args.work)
+    existing = {job["id"]: state for state, jobs in grouped.items() for job in jobs}
+    jobs = []
+    for corpus in corpora:
+        index_job = make_job("index", corpus, profile["profile"], variant, priority=100)
+        jobs.append(index_job)
+        for mode, run_priority, score_priority in (("local", 200, 300), ("global", 210, 310)):
+            run_job = make_job(
+                "run", corpus, profile["profile"], variant,
+                depends_on=[index_job["id"]], priority=run_priority,
+                params={"mode": mode, "concurrency": args.concurrency},
+            )
+            jobs.append(run_job)
+            jobs.append(make_job(
+                "score", corpus, profile["profile"], variant,
+                depends_on=[run_job["id"]], priority=score_priority,
+                params={
+                    "mode": mode, "judge_label": args.judge_label, "judge_mode": args.judge_mode,
+                    "judge_model": args.judge_model, "base_url": args.base_url,
+                    "timeout": args.timeout, "max_concurrent": args.max_concurrent,
+                },
+            ))
+    return jobs
+
+
+def cmd_enqueue(args):
+    """Add pipeline or single jobs to the queue."""
+    from bench_harness.common import queue as job_queue
+
+    if args.enqueue_kind == "pipeline":
+        corpora = [args.only] if args.only else corpus_names(args.work)
+        jobs = pipeline_jobs(args, corpora)
+    else:
+        if not args.only:
+            raise SystemExit("--only corpus is required for single-job enqueue")
+        profile = load_profile(args.profile)
+        _, variant = settings_for(profile, "metrics")
+        grouped = job_queue.list_jobs(args.work)
+        existing = {job["id"] for jobs in grouped.values() for job in jobs}
+        index_id = make_job("index", args.only, profile["profile"], variant)["id"]
+        run_id = make_job("run", args.only, profile["profile"], variant, params={"mode": args.mode})["id"]
+        if args.enqueue_kind == "index":
+            jobs = [make_job("index", args.only, profile["profile"], variant, priority=args.priority or 100)]
+        elif args.enqueue_kind == "run":
+            deps = [index_id] if index_id in existing else []
+            jobs = [make_job("run", args.only, profile["profile"], variant, depends_on=deps,
+                              priority=args.priority or 200,
+                              params={"mode": args.mode, "concurrency": args.concurrency})]
+        else:
+            deps = [run_id] if run_id in existing else []
+            jobs = [make_job("score", args.only, profile["profile"], variant, depends_on=deps,
+                              priority=args.priority or 300,
+                              params={"mode": args.mode, "judge_label": args.judge_label,
+                                      "judge_mode": args.judge_mode, "judge_model": args.judge_model,
+                                      "base_url": args.base_url, "timeout": args.timeout,
+                                      "max_concurrent": args.max_concurrent})]
+    created = sum(1 for job in jobs if job_queue.enqueue(args.work, job))
+    print(f"enqueued {created} new jobs ({len(jobs) - created} already present)")
+
+
+def cmd_queue(args):
+    """List queue states or cancel a pending job."""
+    from bench_harness.common import queue as job_queue
+
+    if args.queue_action == "cancel":
+        print("cancelled" if job_queue.cancel(args.work, args.job_id) else "not pending (no change)")
+        return
+    grouped = job_queue.list_jobs(args.work)
+    for state in ("running", "pending", "done", "failed"):
+        print(f"[{state}] {len(grouped[state])}")
+        for job in grouped[state]:
+            deps = ",".join(job.get("depends_on", [])) or "-"
+            print(f"  {job['id']} pri={job.get('priority')} deps={deps} attempts={job.get('attempts', 0)}")
+
+
+def execute_job(args, job):
+    """Execute one claimed job as a subprocess of this module."""
+    import subprocess
+
+    params = job.get("params", {})
+    profile_path = args.bench_root / "bench_harness/graphrag/profiles" / f"{job['profile']}.yaml"
+    base = [
+        args.python, "-m", "bench_harness.graphrag.orchestrate",
+        "--work", str(args.work), "--bench-root", str(args.bench_root),
+        "--python", args.python, "--bench-python", args.bench_python,
+        "--profile", str(profile_path), "--api-key", args.api_key,
+    ]
+    if args.sync_to:
+        base += ["--sync-to", args.sync_to]
+    if job["kind"] == "index":
+        cmd = [*base, "index", "--only", job["corpus"]]
+        timeout_s = 7200
+    elif job["kind"] == "run":
+        cmd = [*base, "run", "--mode", params.get("mode", "local"), "--only", job["corpus"],
+               "--concurrency", str(params.get("concurrency", 16))]
+        timeout_s = 14400
+    else:
+        cmd = [*base, "score", "--mode", params.get("mode", "local"), "--only", job["corpus"],
+               "--judge-label", params.get("judge_label", "vllm-awq7b"),
+               "--judge-mode", params.get("judge_mode", "API"),
+               "--judge-model", params.get("judge_model", "Qwen/Qwen2.5-7B-Instruct-AWQ"),
+               "--base-url", params.get("base_url", "http://100.111.32.94:8000/v1"),
+               "--timeout", str(params.get("timeout", 300)),
+               "--max-concurrent", str(params.get("max_concurrent", 16))]
+        timeout_s = 7200
+    log_path = args.work / "logs" / f"job-{job['id']}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a") as log:
+        try:
+            result = subprocess.run(cmd, cwd=args.bench_root, stdout=log, stderr=subprocess.STDOUT, timeout=timeout_s)
+            return result.returncode
+        except subprocess.TimeoutExpired:
+            return -9
+
+
+def cmd_worker(args):
+    """Run the queue worker loop until killed."""
+    import time
+
+    from bench_harness.common import queue as job_queue
+
+    recovered = job_queue.recover(args.work)
+    if recovered:
+        print(f"recovered interrupted jobs: {recovered}", flush=True)
+    idle_ticks = 0
+    while True:
+        ready = job_queue.ready_jobs(args.work)
+        if not ready:
+            idle_ticks += 1
+            if idle_ticks % 120 == 0:
+                print("worker idle, no ready jobs", flush=True)
+            time.sleep(args.poll_seconds)
+            continue
+        idle_ticks = 0
+        job = job_queue.claim(args.work, ready[0])
+        print(f"claimed {job['id']}", flush=True)
+        returncode = execute_job(args, job)
+        if returncode == 0:
+            job_queue.finish(args.work, job, "done", {"exit": 0})
+            print(f"done {job['id']}", flush=True)
+        else:
+            job = job_queue.fail(args.work, job, {"exit": returncode})
+            print(f"failed {job['id']} exit={returncode} attempts={job['attempts']}", flush=True)
+
+
 def build_parser():
     """Build the orchestrate CLI parser."""
     import argparse
@@ -280,10 +458,11 @@ def build_parser():
     parser.add_argument("--sync-to", default=None)
     parser.add_argument("--dry-run", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("index")
+    sub.add_parser("index").add_argument("--only", default=None)
     run_p = sub.add_parser("run")
     run_p.add_argument("--mode", choices=["local", "global", "basic"], default="local")
     run_p.add_argument("--concurrency", type=int, default=16)
+    run_p.add_argument("--only", default=None)
     score_p = sub.add_parser("score")
     score_p.add_argument("--mode", choices=["local", "global", "basic"], default="local")
     score_p.add_argument("--judge-label", default="vllm-awq7b")
@@ -293,6 +472,24 @@ def build_parser():
     score_p.add_argument("--timeout", type=int, default=300)
     score_p.add_argument("--max-concurrent", type=int, default=16)
     score_p.add_argument("--force", action="store_true")
+    score_p.add_argument("--only", default=None)
+    enqueue_p = sub.add_parser("enqueue")
+    enqueue_p.add_argument("enqueue_kind", choices=["pipeline", "index", "run", "score"])
+    enqueue_p.add_argument("--only", default=None)
+    enqueue_p.add_argument("--mode", choices=["local", "global", "basic"], default="local")
+    enqueue_p.add_argument("--priority", type=int, default=None)
+    enqueue_p.add_argument("--concurrency", type=int, default=16)
+    enqueue_p.add_argument("--judge-label", default="vllm-awq7b")
+    enqueue_p.add_argument("--judge-mode", default="API")
+    enqueue_p.add_argument("--judge-model", default="Qwen/Qwen2.5-7B-Instruct-AWQ")
+    enqueue_p.add_argument("--base-url", default="http://100.111.32.94:8000/v1")
+    enqueue_p.add_argument("--timeout", type=int, default=300)
+    enqueue_p.add_argument("--max-concurrent", type=int, default=16)
+    queue_p = sub.add_parser("queue")
+    queue_p.add_argument("queue_action", choices=["list", "cancel"])
+    queue_p.add_argument("job_id", nargs="?", default=None)
+    worker_p = sub.add_parser("worker")
+    worker_p.add_argument("--poll-seconds", type=int, default=15)
     status_p = sub.add_parser("status")
     status_p.add_argument("--judge-label", default="vllm-awq7b")
     return parser
@@ -301,7 +498,10 @@ def build_parser():
 def main(argv=None):
     """Dispatch an orchestrate subcommand."""
     args = build_parser().parse_args(argv)
-    handler = {"index": cmd_index, "run": cmd_run, "score": cmd_score, "status": cmd_status}[args.command]
+    handler = {
+        "index": cmd_index, "run": cmd_run, "score": cmd_score, "status": cmd_status,
+        "enqueue": cmd_enqueue, "queue": cmd_queue, "worker": cmd_worker,
+    }[args.command]
     handler(args)
 
 

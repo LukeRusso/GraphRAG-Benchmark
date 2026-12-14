@@ -65,29 +65,18 @@ def subprocess_run(cmd):
     subprocess.run(cmd, capture_output=True)
 
 
-def ensure_orchestrated(session, command, done_marker):
-    """Relaunch an orchestrator tmux session if missing or stale."""
-    import os
-    import time
-
-    if os.path.exists(done_marker):
+def ensure_worker():
+    """Relaunch the queue worker tmux session when it is missing."""
+    if tmux_has("bench-worker"):
         return
-    if not tmux_has(session):
-        log(f"{session} missing, relaunching")
-        tmux_start(session, command)
-        return
-    logs = sorted(
-        (os.path.join(WORK, "logs", name) for name in os.listdir(f"{WORK}/logs") if name.startswith(("index-", "run-", "score-"))),
-        key=os.path.getmtime,
+    log("bench-worker missing, relaunching")
+    tmux_start(
+        "bench-worker",
+        f"cd {BENCH_ROOT} && GRAPHRAG_API_KEY=localdummy {PY} "
+        f"-m bench_harness.graphrag.orchestrate "
+        f"--profile {BENCH_ROOT}/bench_harness/graphrag/profiles/vllm.yaml worker "
+        f">> {WORK}/work/logs/worker.log 2>&1",
     )
-    if not logs:
-        return
-    age_min = (time.time() - os.path.getmtime(logs[-1])) // 60
-    if age_min > 120:
-        log(f"{session} stale log age {age_min}m, restarting")
-        subprocess_run(["tmux", "kill-session", "-t", session])
-        time.sleep(5)
-        tmux_start(session, command)
 
 
 def main():
@@ -96,37 +85,7 @@ def main():
 
     os.makedirs(f"{WORK}/work/logs", exist_ok=True)
     ensure_vllm()
-    ensure_orchestrated(
-        "bench-index",
-        f"cd {BENCH_ROOT} && GRAPHRAG_API_KEY=localdummy {PY} -m bench_harness.graphrag.orchestrate "
-        f"--profile {BENCH_ROOT}/bench_harness/graphrag/profiles/vllm.yaml index",
-        f"{WORK}/work/manifests/index-complete.json",
-    )
-    bench = (
-        f"cd {BENCH_ROOT} && GRAPHRAG_API_KEY=localdummy {PY} "
-        f"-m bench_harness.graphrag.orchestrate "
-        f"--profile {BENCH_ROOT}/bench_harness/graphrag/profiles/vllm.yaml"
-    )
-    manifests = f"{WORK}/work/manifests"
-    if os.path.exists(f"{manifests}/run-complete-global.json"):
-        ensure_orchestrated(
-            "bench-score",
-            f"{bench} score --mode local && {bench} score --mode global "
-            f"&& touch {manifests}/scores-complete.json",
-            f"{manifests}/scores-complete.json",
-        )
-    elif os.path.exists(f"{manifests}/run-complete-local.json"):
-        ensure_orchestrated(
-            "bench-global",
-            f"{bench} run --mode global",
-            f"{manifests}/run-complete-global.json",
-        )
-    elif os.path.exists(f"{manifests}/index-complete.json"):
-        ensure_orchestrated(
-            "bench-run",
-            f"{bench} run --mode local",
-            f"{manifests}/run-complete-local.json",
-        )
+    ensure_worker()
     log("ok")
 
 

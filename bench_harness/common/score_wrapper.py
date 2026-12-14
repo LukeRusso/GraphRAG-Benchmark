@@ -41,6 +41,8 @@ def run_driver(bench_root, python, module, args, results_file, output_file, extr
     ]
     if module == "Evaluation.generation_eval":
         cmd += ["--timeout", str(args.timeout)]
+        if args.raw_log:
+            cmd += ["--raw_log", str(args.raw_log)]
     cmd += ["--base_url", args.base_url, "--max_concurrent", str(args.max_concurrent)]
     subprocess.run(cmd, cwd=bench_root, check=True)
     return json.loads(output_file.read_text())
@@ -65,6 +67,7 @@ def main(argv=None):
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--num-samples", type=int, default=None)
     parser.add_argument("--max-concurrent", type=int, default=16)
+    parser.add_argument("--raw-log", type=Path, default=None)
     args = parser.parse_args(argv)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)

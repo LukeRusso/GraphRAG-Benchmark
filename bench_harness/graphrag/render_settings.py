@@ -6,7 +6,7 @@ variable name, never written into the file.
 """
 
 
-def model_block(role, is_embedding=False):
+def model_block(role, metrics_dir=None, is_embedding=False):
     """Return one completion/embedding model settings block for a profile role."""
     call_args = {"temperature": role.get("temperature", 0.0)}
     if role.get("max_tokens"):
@@ -16,6 +16,7 @@ def model_block(role, is_embedding=False):
         "model_provider": role["provider"],
         "model": role["model"],
         "call_args": call_args,
+        "metrics": {"writer": "file", "base_dir": str(metrics_dir) if metrics_dir else "metrics"},
         "request_timeout": role.get("request_timeout", 600.0),
         "retry": {"type": "exponential_backoff", "max_retries": 3},
     }
@@ -33,18 +34,18 @@ def model_block(role, is_embedding=False):
     return block
 
 
-def render(profile):
+def render(profile, metrics_dir=None):
     """Return the settings dictionary for a loaded profile."""
     idx = profile["indexing"]
     roles = profile["roles"]
     return {
         "concurrent_requests": profile.get("llm_concurrent_requests", 1),
         "completion_models": {
-            "extraction_model": model_block(roles["extraction"]),
-            "reader_model": model_block(roles["reader"]),
+            "extraction_model": model_block(roles["extraction"], metrics_dir),
+            "reader_model": model_block(roles["reader"], metrics_dir),
         },
         "embedding_models": {
-            "default_embedding_model": model_block(roles["embedding"], is_embedding=True),
+            "default_embedding_model": model_block(roles["embedding"], metrics_dir, is_embedding=True),
         },
         "input": {"type": "text"},
         "chunking": {
@@ -104,13 +105,14 @@ def main(argv=None):
     parser.add_argument("--profile", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--cluster-algorithm", default=None)
+    parser.add_argument("--metrics-dir", default=None)
     args = parser.parse_args(argv)
 
     profile = yaml.safe_load(args.profile.read_text())
     if args.cluster_algorithm:
         profile["indexing"]["cluster_algorithm"] = args.cluster_algorithm
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(yaml.safe_dump(render(profile), sort_keys=False))
+    args.output.write_text(yaml.safe_dump(render(profile, args.metrics_dir), sort_keys=False))
     print(f"wrote {args.output}")
 
 

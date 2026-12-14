@@ -220,9 +220,10 @@ async def main(args: argparse.Namespace):
         # Perform evaluation
         results = await evaluate_dataset(
             dataset=dataset,
-            llm=llm, 
+            llm=llm,
             embeddings=embedding,
-            detailed_output=args.detailed_output
+            detailed_output=args.detailed_output,
+            max_concurrent=args.max_concurrent
         )
         
         all_results[question_type] = results
@@ -303,6 +304,12 @@ if __name__ == "__main__":
         help="Number of samples per question type to evaluate (optional)"
     )
 
+    parser.add_argument(
+        "--max_concurrent",
+        type=int,
+        default=16,
+        help="Maximum concurrent samples to evaluate"
+    )
     parser.add_argument(
         "--detailed_output",
         action="store_true",

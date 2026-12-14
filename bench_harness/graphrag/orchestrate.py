@@ -122,14 +122,18 @@ def cmd_index(args):
         log_path = args.work / "logs" / f"index-{corpus}.log"
         started = time.time()
         with log_path.open("w") as log:
-            result = subprocess.run(
-                [args.python, "-m", "graphrag", "index", "--root", ".", "--method", "standard"],
-                cwd=index_dir, env=env, stdout=log, stderr=subprocess.STDOUT,
-            )
+            try:
+                result = subprocess.run(
+                    [args.python, "-m", "graphrag", "index", "--root", ".", "--method", "standard"],
+                    cwd=index_dir, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=7200,
+                )
+                returncode = result.returncode
+            except subprocess.TimeoutExpired:
+                returncode = -9
         elapsed = round(time.time() - started)
         manifest = {
             "corpus": corpus, "variant": variant, "profile": profile["profile"],
-            "exit": result.returncode, "elapsed_s": elapsed,
+            "exit": returncode, "elapsed_s": elapsed,
             "prometheus": diff(before, snapshot(profile)),
         }
         stats_path = index_dir / "output/stats.json"
@@ -141,7 +145,7 @@ def cmd_index(args):
             manifest["workflows_s"] = {k: round(v["overall"], 1) for k, v in stats.get("workflows", {}).items()}
         manifest["counts"] = parquet_counts(index_dir)
         write_json(manifest_path, manifest)
-        print(f"built {corpus} exit={result.returncode} elapsed={elapsed}s")
+        print(f"built {corpus} exit={returncode} elapsed={elapsed}s")
         if args.sync_to:
             sync_paths([index_dir / "cache", index_dir / "metrics", index_dir / "output/stats.json", manifest_path], args.sync_to)
     if not args.dry_run:
@@ -183,22 +187,26 @@ def cmd_run(args):
         started = time.time()
         log_path = args.work / "logs" / f"run-{corpus}-{args.mode}.log"
         with log_path.open("w") as log:
-            result = subprocess.run(
-                [args.python, str(args.bench_root / "Examples/run_graphrag.py"),
-                 "--root", str(index_dir), "--corpus", corpus,
-                 "--questions-file", str(questions_file(args.bench_root, corpus)),
-                 "--mode", args.mode, "--concurrency", str(args.concurrency),
-                 "--results", str(results), "--sidecar", str(sidecar)],
-                cwd=args.bench_root, env=env, stdout=log, stderr=subprocess.STDOUT,
-            )
+            try:
+                result = subprocess.run(
+                    [args.python, str(args.bench_root / "Examples/run_graphrag.py"),
+                     "--root", str(index_dir), "--corpus", corpus,
+                     "--questions-file", str(questions_file(args.bench_root, corpus)),
+                     "--mode", args.mode, "--concurrency", str(args.concurrency),
+                     "--results", str(results), "--sidecar", str(sidecar)],
+                    cwd=args.bench_root, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=14400,
+                )
+                returncode = result.returncode
+            except subprocess.TimeoutExpired:
+                returncode = -9
         usage = {
             "corpus": corpus, "mode": args.mode, "variant": variant,
-            "exit": result.returncode, "elapsed_s": round(time.time() - started),
+            "exit": returncode, "elapsed_s": round(time.time() - started),
             "prometheus": diff(before, snapshot(profile)),
             "sidecar_lines": len(sidecar.read_text().splitlines()) if sidecar.exists() else 0,
         }
         write_json(args.work / "manifests" / f"usage-{corpus}-{args.mode}.json", usage)
-        print(f"ran {corpus} exit={result.returncode} elapsed={usage['elapsed_s']}s")
+        print(f"ran {corpus} exit={returncode} elapsed={usage['elapsed_s']}s")
         if args.sync_to:
             sync_paths([results, sidecar, args.work / "manifests" / f"usage-{corpus}-{args.mode}.json"], args.sync_to)
     if not args.dry_run:

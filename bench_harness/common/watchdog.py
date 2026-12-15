@@ -26,6 +26,7 @@ LEGACY_VLLM_COMMAND = (
     f">> {WORK}/logs/vllm.log 2>&1"
 )
 LEGACY_VLLM_HEALTH = "http://100.111.32.94:8000/v1/models"
+BOOT_GRACE_POLLS = 24
 
 
 def log(message):
@@ -126,6 +127,10 @@ def ensure_server_for_profile(profile, wait_s=600):
     session, command, health_url = spec
     if healthy(health_url):
         return True
+    for _ in range(BOOT_GRACE_POLLS):
+        time.sleep(5)
+        if healthy(health_url):
+            return True
     log(f"server for session {session} unhealthy, relaunching")
     kill_server_sessions()
     kill_server_processes()

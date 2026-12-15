@@ -1,11 +1,16 @@
 import json
 
+from bench_harness.common import watchdog
 from bench_harness.common.served_metrics import (
     LlamaCppBackend,
     VllmBackend,
     backend_for,
 )
-from bench_harness.common.watchdog import active_profile_path, desired_server
+from bench_harness.common.watchdog import (
+    active_profile_path,
+    desired_server,
+    ensure_server_for_profile,
+)
 
 
 def test_desired_server_from_serve_block():
@@ -119,3 +124,75 @@ def test_backend_for_serve_metrics_vllm():
     backend = backend_for(profile)
     assert isinstance(backend, VllmBackend)
     assert backend.url == "http://h:8000/metrics"
+
+
+def test_ensure_waits_for_booting_server(monkeypatch):
+    """A server that comes up during the grace poll is left running."""
+    calls = {"kills": 0, "starts": 0}
+    answers = iter([False, False, True])
+    monkeypatch.setattr(watchdog, "healthy", lambda url: next(answers))
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        watchdog,
+        "kill_server_sessions",
+        lambda: calls.__setitem__("kills", calls["kills"] + 1),
+    )
+    monkeypatch.setattr(
+        watchdog,
+        "kill_server_processes",
+        lambda: calls.__setitem__("kills", calls["kills"] + 1),
+    )
+    monkeypatch.setattr(watchdog, "tmux_has", lambda session: True)
+    monkeypatch.setattr(
+        watchdog,
+        "tmux_start",
+        lambda s, c: calls.__setitem__("starts", calls["starts"] + 1),
+    )
+    profile = {
+        "serve": {
+            "session": "vllm34",
+            "command": "vllm serve m",
+            "health_url": "http://h/v1/models",
+        }
+    }
+    assert ensure_server_for_profile(profile) is True
+    assert calls == {"kills": 0, "starts": 0}
+
+
+def test_ensure_restarts_dead_server(monkeypatch):
+    """A server that never answers is killed and restarted."""
+    calls = {"kills": 0, "starts": 0}
+    clock = [0.0]
+    monkeypatch.setattr(watchdog, "healthy", lambda url: clock[0] >= 15)
+    monkeypatch.setattr(watchdog, "log", lambda message: None)
+    monkeypatch.setattr("time.time", lambda: clock[0])
+    monkeypatch.setattr(
+        "time.sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+    monkeypatch.setattr(
+        watchdog,
+        "kill_server_sessions",
+        lambda: calls.__setitem__("kills", calls["kills"] + 1),
+    )
+    monkeypatch.setattr(
+        watchdog,
+        "kill_server_processes",
+        lambda: calls.__setitem__("kills", calls["kills"] + 1),
+    )
+    monkeypatch.setattr(watchdog, "tmux_has", lambda session: False)
+
+    def record_start(session, command):
+        calls["starts"] += 1
+        clock[0] = 130.0
+
+    monkeypatch.setattr(watchdog, "tmux_start", record_start)
+    monkeypatch.setattr(watchdog, "BOOT_GRACE_POLLS", 2)
+    profile = {
+        "serve": {
+            "session": "vllm34",
+            "command": "vllm serve m",
+            "health_url": "http://h/v1/models",
+        }
+    }
+    assert ensure_server_for_profile(profile, wait_s=600) is True
+    assert calls == {"kills": 2, "starts": 1}

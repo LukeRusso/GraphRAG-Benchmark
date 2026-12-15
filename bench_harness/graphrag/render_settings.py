@@ -11,6 +11,8 @@ def model_block(role, metrics_dir=None, is_embedding=False):
     call_args = {"temperature": role.get("temperature", 0.0)}
     if role.get("max_tokens"):
         call_args["max_tokens"] = role["max_tokens"]
+    if role.get("call_args"):
+        call_args.update(role["call_args"])
     block = {
         "type": "litellm",
         "model_provider": role["provider"],

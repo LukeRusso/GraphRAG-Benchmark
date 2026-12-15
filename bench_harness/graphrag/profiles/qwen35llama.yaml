@@ -10,11 +10,17 @@ roles:
     temperature: 0.0
     request_timeout: 600.0
     max_tokens: 8192
+    call_args:
+      chat_template_kwargs:
+        enable_thinking: false
   reader:
     provider: openai
     base_url: "http://100.111.32.94:8080/v1"
     model: "qwen35-9b-q4km"
     temperature: 0.7
+    call_args:
+      chat_template_kwargs:
+        enable_thinking: false
   embedding:
     provider: ollama
     base_url: "http://100.111.32.94:11434"

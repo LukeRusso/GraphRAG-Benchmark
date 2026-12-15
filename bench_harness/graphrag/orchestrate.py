@@ -80,11 +80,21 @@ def downstream_settings_for(profile, arm, extract_dir, extract_variant, metrics_
     return yaml.safe_dump(settings, sort_keys=False), variant
 
 
-def variant_for(profile, arm=None):
+def frozen_extract_variant(work, profile):
+    """Return the frozen Stage-A variant, falling back to this profile's."""
+    import json
+
+    path = work / "manifests/extract-complete.json"
+    if path.exists():
+        return json.loads(path.read_text())["variant"]
+    return extract_settings_for(profile, "metrics")[1]
+
+
+def variant_for(profile, arm, work):
     """Return the index variant for a full run or a downstream arm."""
     if not arm:
         return settings_for(profile, "metrics")[1]
-    extract_variant = extract_settings_for(profile, "metrics")[1]
+    extract_variant = frozen_extract_variant(work, profile)
     return downstream_variant_for(profile, arm, extract_variant)
 
 
@@ -166,6 +176,7 @@ def cmd_index(args):
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
+    failed = False
     for corpus in corpora:
         _, variant = settings_for(profile, "metrics")
         index_dir = args.work / "indexes" / corpus / variant
@@ -213,8 +224,12 @@ def cmd_index(args):
         manifest["counts"] = parquet_counts(index_dir)
         write_json(manifest_path, manifest)
         print(f"built {corpus} exit={returncode} elapsed={elapsed}s")
+        if returncode != 0:
+            failed = True
         if args.sync_to:
             sync_paths([index_dir / "cache", index_dir / "metrics", index_dir / "output/stats.json", manifest_path], args.sync_to)
+    if failed:
+        raise SystemExit(1)
     if not args.dry_run:
         write_json(args.work / "manifests/index-complete.json", {"variant": variant})
 
@@ -277,6 +292,7 @@ def cmd_extract(args):
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     variant = None
+    failed = False
     for corpus in corpora:
         _, variant = extract_settings_for(profile, "metrics")
         index_dir = args.work / "indexes" / corpus / variant
@@ -291,8 +307,11 @@ def cmd_extract(args):
         (index_dir / "input").mkdir(parents=True, exist_ok=True)
         shutil.copy(args.work / "inputs" / f"{corpus}.txt", index_dir / "input" / f"{corpus}.txt")
         (index_dir / "settings.yaml").write_text(settings_text)
-        execute_stage(args, profile, corpus, variant, index_dir, manifest_path,
-                      "extract", "standard", f"extract-{corpus}.log")
+        if execute_stage(args, profile, corpus, variant, index_dir, manifest_path,
+                         "extract", "standard", f"extract-{corpus}.log") != 0:
+            failed = True
+    if failed:
+        raise SystemExit(1)
     if not args.dry_run and variant:
         write_json(args.work / "manifests/extract-complete.json", {"variant": variant})
 
@@ -303,8 +322,9 @@ def cmd_arm(args):
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     variant = None
+    failed = False
     for corpus in corpora:
-        extract_variant = extract_settings_for(profile, "metrics")[1]
+        extract_variant = frozen_extract_variant(args.work, profile)
         extract_dir = args.work / "indexes" / corpus / extract_variant / "output"
         variant = downstream_variant_for(profile, args.arm, extract_variant)
         index_dir = args.work / "indexes" / corpus / variant
@@ -318,9 +338,12 @@ def cmd_arm(args):
             continue
         index_dir.mkdir(parents=True, exist_ok=True)
         (index_dir / "settings.yaml").write_text(settings_text)
-        execute_stage(args, profile, corpus, variant, index_dir, manifest_path,
-                      "arm", "graph", f"arm-{corpus}-{args.arm}.log",
-                      extra={"arm": args.arm, "extract_variant": extract_variant, "extract_dir": str(extract_dir)})
+        if execute_stage(args, profile, corpus, variant, index_dir, manifest_path,
+                         "arm", "graph", f"arm-{corpus}-{args.arm}.log",
+                         extra={"arm": args.arm, "extract_variant": extract_variant, "extract_dir": str(extract_dir)}) != 0:
+            failed = True
+    if failed:
+        raise SystemExit(1)
     if not args.dry_run and variant:
         write_json(args.work / "manifests/arm-complete.json", {"variant": variant, "arm": args.arm})
 
@@ -336,7 +359,7 @@ def cmd_run(args):
     from bench_harness.common.served_metrics import backend_for, diff
 
     profile = load_profile(args.profile)
-    variant = variant_for(profile, getattr(args, "arm", None))
+    variant = variant_for(profile, getattr(args, "arm", None), args.work)
     env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
     results_dir = args.work / "results" / args.mode
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -426,11 +449,11 @@ def cmd_status(args):
 
     profile = load_profile(args.profile)
     arm = getattr(args, "arm", None)
-    variant = variant_for(profile, arm)
+    variant = variant_for(profile, arm, args.work)
     print(f"variant={variant} profile={args.profile} arm={arm or '-'}")
     for corpus in corpus_names(args.work):
         if arm:
-            extract_variant = extract_settings_for(profile, "metrics")[1]
+            extract_variant = frozen_extract_variant(args.work, profile)
             extracted = "extracted" if is_extracted(args.work / "indexes" / corpus / extract_variant) else "missing"
             armed = "armed" if is_indexed(args.work / "indexes" / corpus / variant) else "missing"
             print(f"{corpus:14s} extract={extracted:10s} arm={armed:8s}")
@@ -482,7 +505,7 @@ def pipeline_jobs(args, corpora):
     jobs = []
     for corpus in corpora:
         if getattr(args, "arm", None):
-            extract_variant = extract_settings_for(profile, "metrics")[1]
+            extract_variant = frozen_extract_variant(args.work, profile)
             extract_job = make_job("extract", corpus, profile["profile"], extract_variant, priority=100)
             jobs.append(extract_job)
             arm_variant = downstream_variant_for(profile, args.arm, extract_variant)
@@ -546,7 +569,7 @@ def cmd_enqueue(args):
         grouped = job_queue.list_jobs(args.work)
         existing = {job["id"] for jobs in grouped.values() for job in jobs}
         index_id = make_job("index", args.only, profile["profile"], variant)["id"]
-        extract_variant = extract_settings_for(profile, "metrics")[1]
+        extract_variant = frozen_extract_variant(args.work, profile)
         extract_id = make_job("extract", args.only, profile["profile"], extract_variant)["id"]
         arm_variant = downstream_variant_for(profile, arm, extract_variant) if arm else None
         arm_id = make_job("arm", args.only, profile["profile"], arm_variant or variant, params={"arm": arm or ""})["id"]

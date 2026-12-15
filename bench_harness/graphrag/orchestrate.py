@@ -141,6 +141,17 @@ def sync_paths(paths, target):
     subprocess.run(["rsync", "-a", *existing, target], check=False)
 
 
+def _ensure_server(profile):
+    """Ensure the profile's model server is healthy before running."""
+    from bench_harness.common.watchdog import ensure_server_for_profile
+
+    if not ensure_server_for_profile(profile):
+        print(
+            f"warning: server for profile {profile.get('profile')} unhealthy after ensure",
+            flush=True,
+        )
+
+
 def cmd_index(args):
     """Index every corpus not already built for the profile variant."""
     import os
@@ -166,6 +177,7 @@ def cmd_index(args):
         print(f"index {corpus} variant={variant} dry_run={args.dry_run}")
         if args.dry_run:
             continue
+        _ensure_server(profile)
         backend = backend_for(profile)
         before = backend.snapshot()
         if backend.name != "none" and before is None:
@@ -217,6 +229,7 @@ def execute_stage(args, profile, corpus, variant, index_dir, manifest_path, stag
     from bench_harness.common.served_metrics import backend_for, diff
 
     env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
+    _ensure_server(profile)
     backend = backend_for(profile)
     before = backend.snapshot()
     if backend.name != "none" and before is None:
@@ -339,6 +352,7 @@ def cmd_run(args):
         print(f"run {args.mode} {corpus} dry_run={args.dry_run}")
         if args.dry_run:
             continue
+        _ensure_server(profile)
         backend = backend_for(profile)
         before = backend.snapshot()
         started = time.time()
@@ -389,6 +403,7 @@ def cmd_score(args):
         print(f"score {corpus} dry_run={args.dry_run}")
         if args.dry_run:
             continue
+        _ensure_server(profile)
         cmd = [
             args.bench_python, "-m", "bench_harness.common.score_wrapper",
             "--bench-root", str(args.bench_root), "--bench-python", args.bench_python,

@@ -1,4 +1,9 @@
 profile: qwen34b
+serve:
+  session: vllm34
+  command: "/home/lru/bench-work/vllm-venv/bin/vllm serve /home/lru/bench-work/models/qwen3-4b-awq --host 100.111.32.94 --port 8000 --max-model-len 16384 --gpu-memory-utilization 0.92 --max-num-seqs 16 --enable-prefix-caching >> /home/lru/bench-work/work/logs/vllm34.log 2>&1"
+  health_url: "http://100.111.32.94:8000/v1/models"
+  metrics: vllm
 llm_concurrent_requests: 16
 roles:
   extraction:

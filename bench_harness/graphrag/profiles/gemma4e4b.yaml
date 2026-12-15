@@ -1,6 +1,9 @@
 profile: gemma4e4b
-served_metrics:
-  backend: llamacpp
+serve:
+  session: llamasrv-gemma
+  command: "/home/lru/bench-work/llama.cpp/build/bin/llama-server --model /home/lru/bench-work/models/gemma-4-e4b-q4_0-it.gguf --alias gemma4-e4b-q4_0 --host 100.111.32.94 --port 8080 -c 131072 --parallel 8 -ngl 99 --jinja --metrics >> /home/lru/bench-work/work/logs/llama-gemma.log 2>&1"
+  health_url: "http://100.111.32.94:8080/v1/models"
+  metrics: llamacpp
 llm_concurrent_requests: 8
 roles:
   extraction:

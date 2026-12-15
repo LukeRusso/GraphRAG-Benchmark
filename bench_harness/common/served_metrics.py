@@ -129,8 +129,9 @@ def _derive_url(role):
 def backend_for(profile):
     """Select the served-metrics backend for a profile."""
     cfg = profile.get("served_metrics") or {}
+    serve = profile.get("serve") or {}
     roles = list((profile.get("roles") or {}).values())
-    kind = cfg.get("backend")
+    kind = cfg.get("backend") or serve.get("metrics")
     if kind is None:
         kind = (
             "vllm" if any(r.get("provider") == "hosted_vllm" for r in roles) else "none"

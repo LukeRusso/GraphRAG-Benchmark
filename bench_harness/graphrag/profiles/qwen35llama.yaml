@@ -1,6 +1,9 @@
 profile: qwen35llama
-served_metrics:
-  backend: llamacpp
+serve:
+  session: llamasrv35
+  command: "/home/lru/bench-work/llama.cpp/build/bin/llama-server --model /home/lru/bench-work/models-qwen35-9b-q4km.gguf --alias qwen35-9b-q4km --host 100.111.32.94 --port 8080 -c 98304 --parallel 6 -ngl 99 --jinja --reasoning-format deepseek --reasoning-effort low --metrics >> /home/lru/bench-work/work/logs/llama35.log 2>&1"
+  health_url: "http://100.111.32.94:8080/v1/models"
+  metrics: llamacpp
 llm_concurrent_requests: 8
 roles:
   extraction:

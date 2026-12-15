@@ -131,20 +131,6 @@ def is_indexed(index_dir):
     return (index_dir / "output/community_reports.parquet").exists()
 
 
-def snapshot(profile):
-    """Return a Prometheus counter snapshot for the profile, or None."""
-    from bench_harness.common.prometheus import fetch_counters, metrics_url_for
-
-    url = metrics_url_for(profile)
-    if not url:
-        return None
-    try:
-        return fetch_counters(url)
-    except Exception as exc:
-        print(f"prometheus snapshot failed: {exc}")
-        return None
-
-
 def sync_paths(paths, target):
     """Rsync the given paths to a laptop-side mirror directory."""
     import subprocess
@@ -162,7 +148,8 @@ def cmd_index(args):
     import subprocess
     import time
 
-    from bench_harness.common.prometheus import diff
+    from bench_harness.common.cache_audit import finish_reason_counts
+    from bench_harness.common.served_metrics import backend_for, diff
 
     profile = load_profile(args.profile)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
@@ -179,9 +166,10 @@ def cmd_index(args):
         print(f"index {corpus} variant={variant} dry_run={args.dry_run}")
         if args.dry_run:
             continue
-        before = snapshot(profile)
-        if metrics_url_for_ok(profile) and before is None:
-            raise SystemExit("vLLM metrics endpoint unreachable; refusing to index unmeasured")
+        backend = backend_for(profile)
+        before = backend.snapshot()
+        if backend.name != "none" and before is None:
+            raise SystemExit(f"{backend.name} metrics endpoint unreachable; refusing to index unmeasured")
         (index_dir / "input").mkdir(parents=True, exist_ok=True)
         shutil.copy(args.work / "inputs" / f"{corpus}.txt", index_dir / "input" / f"{corpus}.txt")
         (index_dir / "settings.yaml").write_text(settings_text)
@@ -200,7 +188,8 @@ def cmd_index(args):
         manifest = {
             "corpus": corpus, "variant": variant, "profile": profile["profile"],
             "exit": returncode, "elapsed_s": elapsed,
-            "prometheus": diff(before, snapshot(profile)),
+            "prometheus": diff(before, backend.snapshot()),
+            "cache_audit": finish_reason_counts(index_dir / "cache"),
         }
         stats_path = index_dir / "output/stats.json"
         if stats_path.exists():
@@ -224,12 +213,14 @@ def execute_stage(args, profile, corpus, variant, index_dir, manifest_path, stag
     import subprocess
     import time
 
-    from bench_harness.common.prometheus import diff
+    from bench_harness.common.cache_audit import finish_reason_counts
+    from bench_harness.common.served_metrics import backend_for, diff
 
     env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
-    before = snapshot(profile)
-    if metrics_url_for_ok(profile) and before is None:
-        raise SystemExit("vLLM metrics endpoint unreachable; refusing to index unmeasured")
+    backend = backend_for(profile)
+    before = backend.snapshot()
+    if backend.name != "none" and before is None:
+        raise SystemExit(f"{backend.name} metrics endpoint unreachable; refusing to index unmeasured")
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     log_path = args.work / "logs" / log_name
     started = time.time()
@@ -246,7 +237,8 @@ def execute_stage(args, profile, corpus, variant, index_dir, manifest_path, stag
     manifest = {
         "corpus": corpus, "stage": stage, "variant": variant, "profile": profile["profile"],
         "exit": returncode, "elapsed_s": elapsed,
-        "prometheus": diff(before, snapshot(profile)),
+        "prometheus": diff(before, backend.snapshot()),
+        "cache_audit": finish_reason_counts(index_dir / "cache"),
     }
     manifest.update(extra or {})
     stats_path = index_dir / "output/stats.json"
@@ -320,11 +312,6 @@ def cmd_arm(args):
         write_json(args.work / "manifests/arm-complete.json", {"variant": variant, "arm": args.arm})
 
 
-def metrics_url_for_ok(profile):
-    """Return True when the profile expects a reachable vLLM server."""
-    from bench_harness.common.prometheus import metrics_url_for
-
-    return metrics_url_for(profile) is not None
 
 
 def cmd_run(args):
@@ -333,7 +320,7 @@ def cmd_run(args):
     import subprocess
     import time
 
-    from bench_harness.common.prometheus import diff
+    from bench_harness.common.served_metrics import backend_for, diff
 
     profile = load_profile(args.profile)
     variant = variant_for(profile, getattr(args, "arm", None))
@@ -352,7 +339,8 @@ def cmd_run(args):
         print(f"run {args.mode} {corpus} dry_run={args.dry_run}")
         if args.dry_run:
             continue
-        before = snapshot(profile)
+        backend = backend_for(profile)
+        before = backend.snapshot()
         started = time.time()
         log_path = args.work / "logs" / f"run-{corpus}-{args.mode}.log"
         with log_path.open("w") as log:
@@ -371,7 +359,7 @@ def cmd_run(args):
         usage = {
             "corpus": corpus, "mode": args.mode, "variant": variant,
             "exit": returncode, "elapsed_s": round(time.time() - started),
-            "prometheus": diff(before, snapshot(profile)),
+            "prometheus": diff(before, backend.snapshot()),
             "sidecar_lines": len(sidecar.read_text().splitlines()) if sidecar.exists() else 0,
         }
         write_json(args.work / "manifests" / f"usage-{corpus}-{args.mode}.json", usage)

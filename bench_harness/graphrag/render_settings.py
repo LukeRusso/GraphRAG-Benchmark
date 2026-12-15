@@ -94,6 +94,40 @@ def render(profile, metrics_dir=None):
     }
 
 
+EXTRACT_WORKFLOWS = [
+    "load_input_documents",
+    "create_base_text_units",
+    "create_final_documents",
+    "extract_graph",
+    "finalize_graph",
+]
+
+
+def render_extract(profile, metrics_dir=None):
+    """Return Stage-A settings truncated at finalize_graph."""
+    settings = render(profile, metrics_dir)
+    settings["workflows"] = list(EXTRACT_WORKFLOWS)
+    return settings
+
+
+def render_downstream(profile, arm_config=None, extract_dir=None, metrics_dir=None):
+    """Return Stage-B graph-method settings reading a frozen Stage-A graph.
+
+    arm_config overrides are merged over the profile render, with
+    cluster_graph merged key-wise; extract_dir points graph_input_storage
+    at the Stage-A output directory holding the supplied parquet tables.
+    """
+    settings = render(profile, metrics_dir)
+    if extract_dir is not None:
+        settings["graph_input_storage"] = {"type": "file", "base_dir": str(extract_dir)}
+    for key, value in (arm_config or {}).items():
+        if key == "cluster_graph":
+            settings["cluster_graph"] = {**settings["cluster_graph"], **value}
+        else:
+            settings[key] = value
+    return settings
+
+
 def main(argv=None):
     """Render settings.yaml for one corpus project root from a profile."""
     import argparse
@@ -106,13 +140,21 @@ def main(argv=None):
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--cluster-algorithm", default=None)
     parser.add_argument("--metrics-dir", default=None)
+    parser.add_argument("--stage", choices=["full", "extract", "downstream"], default="full")
+    parser.add_argument("--extract-dir", default=None)
     args = parser.parse_args(argv)
 
     profile = yaml.safe_load(args.profile.read_text())
     if args.cluster_algorithm:
         profile["indexing"]["cluster_algorithm"] = args.cluster_algorithm
+    if args.stage == "extract":
+        settings = render_extract(profile, args.metrics_dir)
+    elif args.stage == "downstream":
+        settings = render_downstream(profile, extract_dir=args.extract_dir, metrics_dir=args.metrics_dir)
+    else:
+        settings = render(profile, args.metrics_dir)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(yaml.safe_dump(render(profile, args.metrics_dir), sort_keys=False))
+    args.output.write_text(yaml.safe_dump(settings, sort_keys=False))
     print(f"wrote {args.output}")
 
 

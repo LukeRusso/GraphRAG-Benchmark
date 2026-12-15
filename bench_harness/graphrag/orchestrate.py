@@ -31,6 +31,71 @@ def settings_for(profile, metrics_dir):
     return yaml.safe_dump(render(profile, str(metrics_dir)), sort_keys=False), variant
 
 
+def extract_settings_for(profile, metrics_dir):
+    """Return (yaml_text, variant) for a Stage-A extraction render."""
+    import hashlib
+
+    import yaml
+
+    from bench_harness.graphrag.render_settings import render_extract
+
+    canonical = yaml.safe_dump(render_extract(profile, "metrics"), sort_keys=False)
+    variant = f"extract-{profile['profile']}-{hashlib.sha256(canonical.encode()).hexdigest()[:8]}"
+    return yaml.safe_dump(render_extract(profile, str(metrics_dir)), sort_keys=False), variant
+
+
+def arm_config_for(profile, arm):
+    """Return downstream settings overrides for an arm name."""
+    algorithms = {"leiden": "Leiden", "vdstar": "VDStar"}
+    return {"cluster_graph": {"algorithm": algorithms.get(arm, arm)}}
+
+
+def downstream_variant_for(profile, arm, extract_variant):
+    """Return the Stage-B variant hash with the extract variant embedded."""
+    import hashlib
+
+    import yaml
+
+    from bench_harness.graphrag.render_settings import render_downstream
+
+    canonical = yaml.safe_dump(
+        render_downstream(profile, arm_config_for(profile, arm), extract_variant, "metrics"),
+        sort_keys=False,
+    )
+    return f"{arm}-{hashlib.sha256(canonical.encode()).hexdigest()[:8]}"
+
+
+def downstream_settings_for(profile, arm, extract_dir, extract_variant, metrics_dir):
+    """Return (yaml_text, variant) for a Stage-B arm render.
+
+    The canonical hash input carries the extract variant in place of the
+    absolute extract path, so downstream dirs invalidate with the extraction.
+    """
+    import yaml
+
+    from bench_harness.graphrag.render_settings import render_downstream
+
+    variant = downstream_variant_for(profile, arm, extract_variant)
+    settings = render_downstream(profile, arm_config_for(profile, arm), str(extract_dir), str(metrics_dir))
+    return yaml.safe_dump(settings, sort_keys=False), variant
+
+
+def variant_for(profile, arm=None):
+    """Return the index variant for a full run or a downstream arm."""
+    if not arm:
+        return settings_for(profile, "metrics")[1]
+    extract_variant = extract_settings_for(profile, "metrics")[1]
+    return downstream_variant_for(profile, arm, extract_variant)
+
+
+def is_extracted(index_dir):
+    """Return True when the Stage-A frozen graph tables are present."""
+    return all(
+        (index_dir / "output" / f"{name}.parquet").exists()
+        for name in ("entities", "relationships", "text_units")
+    )
+
+
 def corpus_names(work):
     """Return corpus names in manifest order."""
     import json
@@ -153,6 +218,108 @@ def cmd_index(args):
         write_json(args.work / "manifests/index-complete.json", {"variant": variant})
 
 
+def execute_stage(args, profile, corpus, variant, index_dir, manifest_path, stage, method, log_name, extra=None):
+    """Run one indexing stage subprocess and write its per-stage manifest."""
+    import os
+    import subprocess
+    import time
+
+    from bench_harness.common.prometheus import diff
+
+    env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
+    before = snapshot(profile)
+    if metrics_url_for_ok(profile) and before is None:
+        raise SystemExit("vLLM metrics endpoint unreachable; refusing to index unmeasured")
+    (args.work / "logs").mkdir(parents=True, exist_ok=True)
+    log_path = args.work / "logs" / log_name
+    started = time.time()
+    with log_path.open("w") as log:
+        try:
+            result = subprocess.run(
+                [args.python, "-m", "graphrag", "index", "--root", ".", "--method", method],
+                cwd=index_dir, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=7200,
+            )
+            returncode = result.returncode
+        except subprocess.TimeoutExpired:
+            returncode = -9
+    elapsed = round(time.time() - started)
+    manifest = {
+        "corpus": corpus, "stage": stage, "variant": variant, "profile": profile["profile"],
+        "exit": returncode, "elapsed_s": elapsed,
+        "prometheus": diff(before, snapshot(profile)),
+    }
+    manifest.update(extra or {})
+    stats_path = index_dir / "output/stats.json"
+    if stats_path.exists():
+        import json
+
+        stats = json.loads(stats_path.read_text())
+        manifest["total_runtime_s"] = stats.get("total_runtime")
+        manifest["workflows_s"] = {k: round(v["overall"], 1) for k, v in stats.get("workflows", {}).items()}
+    manifest["counts"] = parquet_counts(index_dir)
+    write_json(manifest_path, manifest)
+    print(f"{stage} {corpus} exit={returncode} elapsed={elapsed}s")
+    if args.sync_to:
+        sync_paths([index_dir / "cache", index_dir / "metrics", index_dir / "output/stats.json", manifest_path], args.sync_to)
+    return returncode
+
+
+def cmd_extract(args):
+    """Build the frozen Stage-A graph for every corpus not already extracted."""
+    import shutil
+
+    profile = load_profile(args.profile)
+    (args.work / "logs").mkdir(parents=True, exist_ok=True)
+    corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
+    variant = None
+    for corpus in corpora:
+        _, variant = extract_settings_for(profile, "metrics")
+        index_dir = args.work / "indexes" / corpus / variant
+        manifest_path = args.work / "manifests" / f"extract-{corpus}-{variant}.json"
+        if manifest_path.exists() and is_extracted(index_dir):
+            print(f"skip extracted {corpus} ({variant})")
+            continue
+        settings_text, _ = extract_settings_for(profile, index_dir / "metrics")
+        print(f"extract {corpus} variant={variant} dry_run={args.dry_run}")
+        if args.dry_run:
+            continue
+        (index_dir / "input").mkdir(parents=True, exist_ok=True)
+        shutil.copy(args.work / "inputs" / f"{corpus}.txt", index_dir / "input" / f"{corpus}.txt")
+        (index_dir / "settings.yaml").write_text(settings_text)
+        execute_stage(args, profile, corpus, variant, index_dir, manifest_path,
+                      "extract", "standard", f"extract-{corpus}.log")
+    if not args.dry_run and variant:
+        write_json(args.work / "manifests/extract-complete.json", {"variant": variant})
+
+
+def cmd_arm(args):
+    """Build one downstream arm from the frozen Stage-A graph per corpus."""
+    profile = load_profile(args.profile)
+    (args.work / "logs").mkdir(parents=True, exist_ok=True)
+    corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
+    variant = None
+    for corpus in corpora:
+        extract_variant = extract_settings_for(profile, "metrics")[1]
+        extract_dir = args.work / "indexes" / corpus / extract_variant / "output"
+        variant = downstream_variant_for(profile, args.arm, extract_variant)
+        index_dir = args.work / "indexes" / corpus / variant
+        manifest_path = args.work / "manifests" / f"arm-{corpus}-{variant}.json"
+        if manifest_path.exists() and is_indexed(index_dir):
+            print(f"skip arm {args.arm} {corpus} ({variant})")
+            continue
+        settings_text, _ = downstream_settings_for(profile, args.arm, extract_dir, extract_variant, index_dir / "metrics")
+        print(f"arm {args.arm} {corpus} variant={variant} dry_run={args.dry_run}")
+        if args.dry_run:
+            continue
+        index_dir.mkdir(parents=True, exist_ok=True)
+        (index_dir / "settings.yaml").write_text(settings_text)
+        execute_stage(args, profile, corpus, variant, index_dir, manifest_path,
+                      "arm", "graph", f"arm-{corpus}-{args.arm}.log",
+                      extra={"arm": args.arm, "extract_variant": extract_variant, "extract_dir": str(extract_dir)})
+    if not args.dry_run and variant:
+        write_json(args.work / "manifests/arm-complete.json", {"variant": variant, "arm": args.arm})
+
+
 def metrics_url_for_ok(profile):
     """Return True when the profile expects a reachable vLLM server."""
     from bench_harness.common.prometheus import metrics_url_for
@@ -169,7 +336,7 @@ def cmd_run(args):
     from bench_harness.common.prometheus import diff
 
     profile = load_profile(args.profile)
-    _, variant = settings_for(profile, "metrics")
+    variant = variant_for(profile, getattr(args, "arm", None))
     env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
     results_dir = args.work / "results" / args.mode
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -221,7 +388,6 @@ def cmd_score(args):
     import subprocess
 
     profile = load_profile(args.profile)
-    _, variant = settings_for(profile, "metrics")
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "LLM_API_KEY": args.api_key}
     results_dir = args.work / "results" / args.mode
     for results in sorted(results_dir.glob("*.json")):
@@ -256,9 +422,16 @@ def cmd_status(args):
     import json
 
     profile = load_profile(args.profile)
-    _, variant = settings_for(profile, "metrics")
-    print(f"variant={variant} profile={args.profile}")
+    arm = getattr(args, "arm", None)
+    variant = variant_for(profile, arm)
+    print(f"variant={variant} profile={args.profile} arm={arm or '-'}")
     for corpus in corpus_names(args.work):
+        if arm:
+            extract_variant = extract_settings_for(profile, "metrics")[1]
+            extracted = "extracted" if is_extracted(args.work / "indexes" / corpus / extract_variant) else "missing"
+            armed = "armed" if is_indexed(args.work / "indexes" / corpus / variant) else "missing"
+            print(f"{corpus:14s} extract={extracted:10s} arm={armed:8s}")
+            continue
         index_dir = args.work / "indexes" / corpus / variant
         indexed = "indexed" if is_indexed(index_dir) else "missing"
         counts = {}
@@ -274,7 +447,10 @@ def make_job(kind, corpus, profile_name, variant, depends_on=None, priority=100,
     import datetime
 
     mode = (params or {}).get("mode", "")
+    arm = (params or {}).get("arm", "")
     suffix = f"-{mode}" if kind in ("run", "score") and mode else ""
+    if kind in ("run", "score") and arm:
+        suffix = f"-{arm}{suffix}"
     if kind == "score":
         suffix += f"-{(params or {}).get('judge_label', 'vllm-awq7b')}"
     return {
@@ -302,6 +478,34 @@ def pipeline_jobs(args, corpora):
     existing = {job["id"]: state for state, jobs in grouped.items() for job in jobs}
     jobs = []
     for corpus in corpora:
+        if getattr(args, "arm", None):
+            extract_variant = extract_settings_for(profile, "metrics")[1]
+            extract_job = make_job("extract", corpus, profile["profile"], extract_variant, priority=100)
+            jobs.append(extract_job)
+            arm_variant = downstream_variant_for(profile, args.arm, extract_variant)
+            arm_job = make_job(
+                "arm", corpus, profile["profile"], arm_variant,
+                depends_on=[extract_job["id"]], priority=150,
+                params={"arm": args.arm, "extract_variant": extract_variant},
+            )
+            jobs.append(arm_job)
+            for mode, run_priority, score_priority in (("local", 200, 300), ("global", 210, 310)):
+                run_job = make_job(
+                    "run", corpus, profile["profile"], arm_variant,
+                    depends_on=[arm_job["id"]], priority=run_priority,
+                    params={"mode": mode, "arm": args.arm, "concurrency": args.concurrency},
+                )
+                jobs.append(run_job)
+                jobs.append(make_job(
+                    "score", corpus, profile["profile"], arm_variant,
+                    depends_on=[run_job["id"]], priority=score_priority,
+                    params={
+                        "mode": mode, "arm": args.arm, "judge_label": args.judge_label, "judge_mode": args.judge_mode,
+                        "judge_model": args.judge_model, "base_url": args.base_url,
+                        "timeout": args.timeout, "max_concurrent": args.max_concurrent,
+                    },
+                ))
+            continue
         index_job = make_job("index", corpus, profile["profile"], variant, priority=100)
         jobs.append(index_job)
         for mode, run_priority, score_priority in (("local", 200, 300), ("global", 210, 310)):
@@ -334,23 +538,41 @@ def cmd_enqueue(args):
         if not args.only:
             raise SystemExit("--only corpus is required for single-job enqueue")
         profile = load_profile(args.profile)
+        arm = getattr(args, "arm", None)
         _, variant = settings_for(profile, "metrics")
         grouped = job_queue.list_jobs(args.work)
         existing = {job["id"] for jobs in grouped.values() for job in jobs}
         index_id = make_job("index", args.only, profile["profile"], variant)["id"]
-        run_id = make_job("run", args.only, profile["profile"], variant, params={"mode": args.mode})["id"]
+        extract_variant = extract_settings_for(profile, "metrics")[1]
+        extract_id = make_job("extract", args.only, profile["profile"], extract_variant)["id"]
+        arm_variant = downstream_variant_for(profile, arm, extract_variant) if arm else None
+        arm_id = make_job("arm", args.only, profile["profile"], arm_variant or variant, params={"arm": arm or ""})["id"]
+        run_params = {"mode": args.mode}
+        if arm:
+            run_params["arm"] = arm
+        run_id = make_job("run", args.only, profile["profile"], arm_variant or variant, params=run_params)["id"]
         if args.enqueue_kind == "index":
             jobs = [make_job("index", args.only, profile["profile"], variant, priority=args.priority or 100)]
+        elif args.enqueue_kind == "extract":
+            jobs = [make_job("extract", args.only, profile["profile"], extract_variant, priority=args.priority or 100)]
+        elif args.enqueue_kind == "arm":
+            if not arm:
+                raise SystemExit("--arm is required for arm jobs")
+            deps = [extract_id] if extract_id in existing else []
+            jobs = [make_job("arm", args.only, profile["profile"], arm_variant,
+                              depends_on=deps, priority=args.priority or 150,
+                              params={"arm": arm, "extract_variant": extract_variant})]
         elif args.enqueue_kind == "run":
-            deps = [index_id] if index_id in existing else []
-            jobs = [make_job("run", args.only, profile["profile"], variant, depends_on=deps,
+            dep_id = arm_id if arm else index_id
+            deps = [dep_id] if dep_id in existing else []
+            jobs = [make_job("run", args.only, profile["profile"], arm_variant or variant, depends_on=deps,
                               priority=args.priority or 200,
-                              params={"mode": args.mode, "concurrency": args.concurrency})]
+                              params={**run_params, "concurrency": args.concurrency})]
         else:
             deps = [run_id] if run_id in existing else []
-            jobs = [make_job("score", args.only, profile["profile"], variant, depends_on=deps,
+            jobs = [make_job("score", args.only, profile["profile"], arm_variant or variant, depends_on=deps,
                               priority=args.priority or 300,
-                              params={"mode": args.mode, "judge_label": args.judge_label,
+                              params={**run_params, "judge_label": args.judge_label,
                                       "judge_mode": args.judge_mode, "judge_model": args.judge_model,
                                       "base_url": args.base_url, "timeout": args.timeout,
                                       "max_concurrent": args.max_concurrent})]
@@ -390,9 +612,17 @@ def execute_job(args, job):
     if job["kind"] == "index":
         cmd = [*base, "index", "--only", job["corpus"]]
         timeout_s = 7200
+    elif job["kind"] == "extract":
+        cmd = [*base, "extract", "--only", job["corpus"]]
+        timeout_s = 7200
+    elif job["kind"] == "arm":
+        cmd = [*base, "arm", "--only", job["corpus"], "--arm", params.get("arm", "leiden")]
+        timeout_s = 7200
     elif job["kind"] == "run":
         cmd = [*base, "run", "--mode", params.get("mode", "local"), "--only", job["corpus"],
                "--concurrency", str(params.get("concurrency", 16))]
+        if params.get("arm"):
+            cmd += ["--arm", params["arm"]]
         timeout_s = 14400
     else:
         cmd = [*base, "score", "--mode", params.get("mode", "local"), "--only", job["corpus"],
@@ -402,6 +632,8 @@ def execute_job(args, job):
                "--base-url", params.get("base_url", "http://100.111.32.94:8000/v1"),
                "--timeout", str(params.get("timeout", 300)),
                "--max-concurrent", str(params.get("max_concurrent", 16))]
+        if params.get("arm"):
+            cmd += ["--arm", params["arm"]]
         timeout_s = 7200
     log_path = args.work / "logs" / f"job-{job['id']}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -459,12 +691,18 @@ def build_parser():
     parser.add_argument("--dry-run", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("index").add_argument("--only", default=None)
+    sub.add_parser("extract").add_argument("--only", default=None)
+    arm_p = sub.add_parser("arm")
+    arm_p.add_argument("--only", default=None)
+    arm_p.add_argument("--arm", default="leiden")
     run_p = sub.add_parser("run")
     run_p.add_argument("--mode", choices=["local", "global", "basic"], default="local")
     run_p.add_argument("--concurrency", type=int, default=16)
     run_p.add_argument("--only", default=None)
+    run_p.add_argument("--arm", default=None)
     score_p = sub.add_parser("score")
     score_p.add_argument("--mode", choices=["local", "global", "basic"], default="local")
+    score_p.add_argument("--arm", default=None)
     score_p.add_argument("--judge-label", default="vllm-awq7b")
     score_p.add_argument("--judge-mode", default="API")
     score_p.add_argument("--judge-model", default="Qwen/Qwen2.5-7B-Instruct-AWQ")
@@ -474,8 +712,9 @@ def build_parser():
     score_p.add_argument("--force", action="store_true")
     score_p.add_argument("--only", default=None)
     enqueue_p = sub.add_parser("enqueue")
-    enqueue_p.add_argument("enqueue_kind", choices=["pipeline", "index", "run", "score"])
+    enqueue_p.add_argument("enqueue_kind", choices=["pipeline", "index", "extract", "arm", "run", "score"])
     enqueue_p.add_argument("--only", default=None)
+    enqueue_p.add_argument("--arm", default=None)
     enqueue_p.add_argument("--mode", choices=["local", "global", "basic"], default="local")
     enqueue_p.add_argument("--priority", type=int, default=None)
     enqueue_p.add_argument("--concurrency", type=int, default=16)
@@ -492,6 +731,7 @@ def build_parser():
     worker_p.add_argument("--poll-seconds", type=int, default=15)
     status_p = sub.add_parser("status")
     status_p.add_argument("--judge-label", default="vllm-awq7b")
+    status_p.add_argument("--arm", default=None)
     return parser
 
 
@@ -499,7 +739,8 @@ def main(argv=None):
     """Dispatch an orchestrate subcommand."""
     args = build_parser().parse_args(argv)
     handler = {
-        "index": cmd_index, "run": cmd_run, "score": cmd_score, "status": cmd_status,
+        "index": cmd_index, "extract": cmd_extract, "arm": cmd_arm,
+        "run": cmd_run, "score": cmd_score, "status": cmd_status,
         "enqueue": cmd_enqueue, "queue": cmd_queue, "worker": cmd_worker,
     }[args.command]
     handler(args)

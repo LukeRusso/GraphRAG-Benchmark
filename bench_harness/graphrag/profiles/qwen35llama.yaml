@@ -1,0 +1,29 @@
+profile: qwen35llama
+served_metrics:
+  backend: llamacpp
+llm_concurrent_requests: 8
+roles:
+  extraction:
+    provider: openai
+    base_url: "http://100.111.32.94:8080/v1"
+    model: "qwen35-9b-q4km"
+    temperature: 0.0
+    request_timeout: 600.0
+    max_tokens: 8192
+  reader:
+    provider: openai
+    base_url: "http://100.111.32.94:8080/v1"
+    model: "qwen35-9b-q4km"
+    temperature: 0.7
+  embedding:
+    provider: ollama
+    base_url: "http://100.111.32.94:11434"
+    model: "nomic-embed-text"
+indexing:
+  chunk_size: 1000
+  chunk_overlap: 100
+  max_cluster_size: 10
+  community_report_max_length: 2000
+  community_report_max_input_length: 8000
+  summarize_descriptions_max_length: 500
+  cluster_algorithm: "Leiden"

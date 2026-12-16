@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -73,6 +74,71 @@ def test_cmd_arm_exits_nonzero_on_stage_failure(tmp_path, monkeypatch):
         orchestrate.cmd_arm(arm_args(tmp_path))
     assert raised.value.code == 1
     assert not (tmp_path / "manifests/arm-complete.json").exists()
+
+
+def run_args(tmp_path):
+    """Return minimal cmd_run arguments rooted at a temporary work dir."""
+    return SimpleNamespace(
+        work=tmp_path,
+        bench_root=tmp_path,
+        profile=tmp_path / "profile.yaml",
+        only="Novel-X",
+        mode="global",
+        concurrency=2,
+        dry_run=False,
+        sync_to=None,
+        arm="leiden",
+        api_key="test",
+        python="python3",
+    )
+
+
+def stub_run(monkeypatch, tmp_path, answers):
+    """Stub cmd_run dependencies so the fake runner writes `answers` records."""
+    questions = tmp_path / "questions.json"
+    questions.write_text(json.dumps([{"source": "Novel-X"}] * 3))
+    index_dir = tmp_path / "indexes/Novel-X/leiden-x/output"
+    index_dir.mkdir(parents=True)
+    (index_dir / "community_reports.parquet").write_bytes(b"")
+    monkeypatch.setattr(
+        orchestrate, "load_profile", lambda path: {"profile": "x", "roles": {}}
+    )
+    monkeypatch.setattr(
+        orchestrate, "variant_for", lambda profile, arm, work: "leiden-x"
+    )
+    monkeypatch.setattr(
+        orchestrate, "questions_file", lambda bench_root, corpus: questions
+    )
+
+    def fake_run(cmd, **kwargs):
+        results = cmd[cmd.index("--results") + 1]
+        Path(results).write_text(json.dumps([{"id": str(i)} for i in range(answers)]))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+
+def test_cmd_run_incomplete_results_retry(tmp_path, monkeypatch):
+    """A short results file is cleared and cmd_run exits 1 for a retry."""
+    stub_run(monkeypatch, tmp_path, answers=1)
+    sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text("{}\n")
+    with pytest.raises(SystemExit) as raised:
+        orchestrate.cmd_run(run_args(tmp_path))
+    assert raised.value.code == 1
+    assert not (tmp_path / "results/global/Novel-X.json").exists()
+    assert not sidecar.exists()
+    assert not (tmp_path / "manifests/run-complete-global.json").exists()
+
+
+def test_cmd_run_complete_results_pass(tmp_path, monkeypatch):
+    """A full results file lets cmd_run finish and write run-complete."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    orchestrate.cmd_run(run_args(tmp_path))
+    results = json.loads((tmp_path / "results/global/Novel-X.json").read_text())
+    assert len(results) == 3
+    assert (tmp_path / "manifests/run-complete-global.json").exists()
 
 
 def test_cmd_arm_success_writes_complete(tmp_path, monkeypatch):

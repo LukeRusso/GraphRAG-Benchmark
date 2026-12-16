@@ -119,6 +119,14 @@ def questions_file(bench_root, corpus):
     return bench_root / f"Datasets/Questions/{subset}_questions.json"
 
 
+def expected_questions(bench_root, corpus):
+    """Return the Bench question count for one corpus."""
+    import json
+
+    rows = json.loads(questions_file(bench_root, corpus).read_text())
+    return sum(1 for row in rows if row["source"] == corpus)
+
+
 def write_json(path, payload):
     """Write a JSON payload, creating parent directories."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -352,6 +360,7 @@ def cmd_arm(args):
 
 def cmd_run(args):
     """Run one search mode over every indexed corpus."""
+    import json
     import os
     import subprocess
     import time
@@ -365,6 +374,7 @@ def cmd_run(args):
     results_dir.mkdir(parents=True, exist_ok=True)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
+    failed = False
     for corpus in corpora:
         index_dir = args.work / "indexes" / corpus / variant
         if not is_indexed(index_dir):
@@ -393,6 +403,14 @@ def cmd_run(args):
                 returncode = result.returncode
             except subprocess.TimeoutExpired:
                 returncode = -9
+        if returncode == 0:
+            expected = expected_questions(args.bench_root, corpus)
+            answered = len(json.loads(results.read_text())) if results.exists() else 0
+            if answered != expected:
+                print(f"incomplete results for {corpus}: {answered}/{expected} answers, clearing for retry", flush=True)
+                results.unlink(missing_ok=True)
+                sidecar.unlink(missing_ok=True)
+                returncode = 1
         usage = {
             "corpus": corpus, "mode": args.mode, "variant": variant,
             "exit": returncode, "elapsed_s": round(time.time() - started),
@@ -401,8 +419,12 @@ def cmd_run(args):
         }
         write_json(args.work / "manifests" / f"usage-{corpus}-{args.mode}.json", usage)
         print(f"ran {corpus} exit={returncode} elapsed={usage['elapsed_s']}s")
+        if returncode != 0:
+            failed = True
         if args.sync_to:
             sync_paths([results, sidecar, args.work / "manifests" / f"usage-{corpus}-{args.mode}.json"], args.sync_to)
+    if failed:
+        raise SystemExit(1)
     if not args.dry_run:
         write_json(args.work / "manifests" / f"run-complete-{args.mode}.json", {"mode": args.mode, "variant": variant})
 

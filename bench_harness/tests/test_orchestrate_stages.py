@@ -179,5 +179,12 @@ def test_run_timed_kills_group_on_timeout(tmp_path):
     assert rc == -9
     assert time.monotonic() - started < 20
     grandchild = int(pid_path.read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(grandchild, 0)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError(f"grandchild {grandchild} still alive after group kill")

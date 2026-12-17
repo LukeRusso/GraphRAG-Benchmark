@@ -398,7 +398,7 @@ def cmd_run(args):
                      "--questions-file", str(questions_file(args.bench_root, corpus)),
                      "--mode", args.mode, "--concurrency", str(args.concurrency),
                      "--results", str(results), "--sidecar", str(sidecar)],
-                    cwd=args.bench_root, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=14400,
+                    cwd=args.bench_root, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=43200,
                 )
                 returncode = result.returncode
             except subprocess.TimeoutExpired:

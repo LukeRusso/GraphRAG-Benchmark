@@ -1,4 +1,7 @@
 import json
+import os
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -147,3 +150,34 @@ def test_cmd_arm_success_writes_complete(tmp_path, monkeypatch):
     orchestrate.cmd_arm(arm_args(tmp_path))
     complete = json.loads((tmp_path / "manifests/arm-complete.json").read_text())
     assert complete == {"variant": "leiden-deadbeef", "arm": "leiden"}
+
+
+def test_run_timed_returns_exit_code(tmp_path):
+    """_run_timed returns the child exit code."""
+    log_path = tmp_path / "child.log"
+    with log_path.open("w") as log:
+        rc = orchestrate._run_timed(
+            [sys.executable, "-c", "raise SystemExit(3)"], tmp_path, log, None, 30
+        )
+    assert rc == 3
+
+
+def test_run_timed_kills_group_on_timeout(tmp_path):
+    """_run_timed kills grandchildren too when the timeout expires."""
+    pid_path = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys, time;"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+        f"open({str(pid_path)!r}, 'w').write(str(child.pid));"
+        "time.sleep(60)"
+    )
+    started = time.monotonic()
+    with (tmp_path / "child.log").open("w") as log:
+        rc = orchestrate._run_timed(
+            [sys.executable, "-c", script], tmp_path, log, None, 2
+        )
+    assert rc == -9
+    assert time.monotonic() - started < 20
+    grandchild = int(pid_path.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(grandchild, 0)

@@ -643,9 +643,25 @@ def cmd_queue(args):
             print(f"  {job['id']} pri={job.get('priority')} deps={deps} attempts={job.get('attempts', 0)}")
 
 
+def _run_timed(cmd, cwd, log, env, timeout_s):
+    """Run a command, killing its whole process group on timeout."""
+    import os
+    import signal
+    import subprocess
+
+    proc = subprocess.Popen(
+        cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+    )
+    try:
+        return proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        return -9
+
+
 def execute_job(args, job):
     """Execute one claimed job as a subprocess of this module."""
-    import subprocess
 
     params = job.get("params", {})
     profile_path = args.bench_root / "bench_harness/graphrag/profiles" / f"{job['profile']}.yaml"
@@ -671,7 +687,7 @@ def execute_job(args, job):
                "--concurrency", str(params.get("concurrency", 16))]
         if params.get("arm"):
             cmd += ["--arm", params["arm"]]
-        timeout_s = 14400
+        timeout_s = 43200
     else:
         cmd = [*base, "score", "--mode", params.get("mode", "local"), "--only", job["corpus"],
                "--judge-label", params.get("judge_label", "vllm-awq7b"),
@@ -686,11 +702,7 @@ def execute_job(args, job):
     log_path = args.work / "logs" / f"job-{job['id']}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a") as log:
-        try:
-            result = subprocess.run(cmd, cwd=args.bench_root, stdout=log, stderr=subprocess.STDOUT, timeout=timeout_s)
-            return result.returncode
-        except subprocess.TimeoutExpired:
-            return -9
+        return _run_timed(cmd, args.bench_root, log, None, timeout_s)
 
 
 def cmd_worker(args):

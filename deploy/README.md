@@ -14,12 +14,20 @@ paths) plus the platform packaging in this directory.
 
 ## Setup (all platforms)
 
+Everything goes through the single entry point `deploy/bench.sh`:
+
 ```bash
 cp deploy/runtime.yaml.example deploy/runtime.yaml   # edit paths for this machine
 export BENCH_RUNTIME=$PWD/deploy/runtime.yaml
-deploy/setup.sh                                       # dirs + corpus preparation
-deploy/setup.sh --install-units                       # desktop/VM only: watchdog timer
+deploy/bench.sh setup          # work dirs + corpus preparation
+deploy/bench.sh preflight      # verify machine readiness (exit 1 on FAIL)
+deploy/bench.sh smoke          # one-corpus end-to-end smoke (empty queue)
+deploy/bench.sh enqueue        # queue the full baseline DAG
+deploy/bench.sh status         # queue states + watchdog + GPU
 ```
+
+See `deploy/RUNBOOK.md` for the full operating procedure. `setup.sh` remains
+the implementation behind `bench.sh setup`.
 
 `setup.sh` is idempotent and supports `--dry-run`. It deliberately does not
 build venvs or download models — prerequisites per machine:

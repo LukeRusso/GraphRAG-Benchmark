@@ -5,8 +5,9 @@ def load_profile(path):
     """Load a profile YAML file."""
     import yaml
 
-    return yaml.safe_load(path.read_text())
+    from bench_harness.common.runtime import load_runtime, substitute
 
+    return substitute(yaml.safe_load(path.read_text()), load_runtime())
 
 
 def is_extracted(index_dir):
@@ -17,13 +18,14 @@ def is_extracted(index_dir):
     )
 
 
-
 def corpus_names(work):
     """Return corpus names in manifest order."""
     import json
 
-    return [c["corpus_name"] for c in json.loads((work / "manifests/corpus.json").read_text())]
-
+    return [
+        c["corpus_name"]
+        for c in json.loads((work / "manifests/corpus.json").read_text())
+    ]
 
 
 def questions_file(bench_root, corpus):
@@ -32,12 +34,10 @@ def questions_file(bench_root, corpus):
     return bench_root / f"Datasets/Questions/{subset}_questions.json"
 
 
-
 def write_json(path, payload):
     """Write a JSON payload, creating parent directories."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(__import__("json").dumps(payload, indent=2, default=str))
-
 
 
 def parquet_counts(index_dir):
@@ -45,17 +45,21 @@ def parquet_counts(index_dir):
     import pandas as pd
 
     counts = {}
-    for name in ("entities", "relationships", "communities", "community_reports", "text_units"):
+    for name in (
+        "entities",
+        "relationships",
+        "communities",
+        "community_reports",
+        "text_units",
+    ):
         path = index_dir / "output" / f"{name}.parquet"
         counts[name] = len(pd.read_parquet(path)) if path.exists() else None
     return counts
 
 
-
 def is_indexed(index_dir):
     """Return True when the index snapshot is complete."""
     return (index_dir / "output/community_reports.parquet").exists()
-
 
 
 def sync_paths(paths, target):
@@ -66,4 +70,3 @@ def sync_paths(paths, target):
     if not existing or not target:
         return
     subprocess.run(["rsync", "-a", *existing, target], check=False)
-

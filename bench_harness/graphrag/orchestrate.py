@@ -26,11 +26,14 @@ def build_parser():
     import argparse
     from pathlib import Path
 
+    from bench_harness.common.runtime import load_runtime
+
+    runtime = load_runtime()
     parser = argparse.ArgumentParser(prog="orchestrate")
-    parser.add_argument("--work", type=Path, default=Path("/home/lru/bench-work/work"))
-    parser.add_argument("--bench-root", type=Path, default=Path("/home/lru/bench-work/third_party/GraphRAG-Benchmark"))
-    parser.add_argument("--python", default="/home/lru/graphrag/.venv/bin/python")
-    parser.add_argument("--bench-python", default="/home/lru/bench-work/bench-venv/bin/python")
+    parser.add_argument("--work", type=Path, default=Path(runtime.work))
+    parser.add_argument("--bench-root", type=Path, default=Path(runtime.bench_root))
+    parser.add_argument("--python", default=runtime.python)
+    parser.add_argument("--bench-python", default=runtime.bench_python)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--api-key", default="localdummy")
     parser.add_argument("--sync-to", default=None)
@@ -47,27 +50,33 @@ def build_parser():
     run_p.add_argument("--only", default=None)
     run_p.add_argument("--arm", default=None)
     score_p = sub.add_parser("score")
-    score_p.add_argument("--mode", choices=["local", "global", "basic"], default="local")
+    score_p.add_argument(
+        "--mode", choices=["local", "global", "basic"], default="local"
+    )
     score_p.add_argument("--arm", default=None)
     score_p.add_argument("--judge-label", default="vllm-awq7b")
     score_p.add_argument("--judge-mode", default="API")
     score_p.add_argument("--judge-model", default="Qwen/Qwen2.5-7B-Instruct-AWQ")
-    score_p.add_argument("--base-url", default="http://100.111.32.94:8000/v1")
+    score_p.add_argument("--base-url", default=f"http://{runtime.bind_host}:8000/v1")
     score_p.add_argument("--timeout", type=int, default=300)
     score_p.add_argument("--max-concurrent", type=int, default=16)
     score_p.add_argument("--force", action="store_true")
     score_p.add_argument("--only", default=None)
     enqueue_p = sub.add_parser("enqueue")
-    enqueue_p.add_argument("enqueue_kind", choices=["pipeline", "index", "extract", "arm", "run", "score"])
+    enqueue_p.add_argument(
+        "enqueue_kind", choices=["pipeline", "index", "extract", "arm", "run", "score"]
+    )
     enqueue_p.add_argument("--only", default=None)
     enqueue_p.add_argument("--arm", default=None)
-    enqueue_p.add_argument("--mode", choices=["local", "global", "basic"], default="local")
+    enqueue_p.add_argument(
+        "--mode", choices=["local", "global", "basic"], default="local"
+    )
     enqueue_p.add_argument("--priority", type=int, default=None)
     enqueue_p.add_argument("--concurrency", type=int, default=16)
     enqueue_p.add_argument("--judge-label", default="vllm-awq7b")
     enqueue_p.add_argument("--judge-mode", default="API")
     enqueue_p.add_argument("--judge-model", default="Qwen/Qwen2.5-7B-Instruct-AWQ")
-    enqueue_p.add_argument("--base-url", default="http://100.111.32.94:8000/v1")
+    enqueue_p.add_argument("--base-url", default=f"http://{runtime.bind_host}:8000/v1")
     enqueue_p.add_argument("--timeout", type=int, default=300)
     enqueue_p.add_argument("--max-concurrent", type=int, default=16)
     queue_p = sub.add_parser("queue")
@@ -81,18 +90,22 @@ def build_parser():
     return parser
 
 
-
 def main(argv=None):
     """Dispatch an orchestrate subcommand."""
     args = build_parser().parse_args(argv)
     handler = {
-        "index": cmd_index, "extract": cmd_extract, "arm": cmd_arm,
-        "run": cmd_run, "score": cmd_score, "status": cmd_status,
-        "enqueue": cmd_enqueue, "queue": cmd_queue, "worker": cmd_worker,
+        "index": cmd_index,
+        "extract": cmd_extract,
+        "arm": cmd_arm,
+        "run": cmd_run,
+        "score": cmd_score,
+        "status": cmd_status,
+        "enqueue": cmd_enqueue,
+        "queue": cmd_queue,
+        "worker": cmd_worker,
     }[args.command]
     handler(args)
 
 
 if __name__ == "__main__":
     main()
-

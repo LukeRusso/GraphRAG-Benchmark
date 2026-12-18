@@ -1,26 +1,26 @@
 profile: gemma4e4b
 serve:
   session: llamasrv-gemma
-  command: "/home/lru/bench-work/llama.cpp/build/bin/llama-server --model /home/lru/bench-work/models/gemma-4-e4b-q4_0-it.gguf --alias gemma4-e4b-q4_0 --host 100.111.32.94 --port 8080 -c 131072 --parallel 8 -ngl 99 --jinja --metrics >> /home/lru/bench-work/work/logs/llama-gemma.log 2>&1"
-  health_url: "http://100.111.32.94:8080/v1/models"
+  command: "{bench_work}/llama.cpp/build/bin/llama-server --model {bench_work}/models/gemma-4-e4b-q4_0-it.gguf --alias gemma4-e4b-q4_0 --host {bind_host} --port 8080 -c 131072 --parallel 8 -ngl 99 --jinja --metrics >> {work}/logs/llama-gemma.log 2>&1"
+  health_url: "http://{bind_host}:8080/v1/models"
   metrics: llamacpp
 llm_concurrent_requests: 8
 roles:
   extraction:
     provider: openai
-    base_url: "http://100.111.32.94:8080/v1"
+    base_url: "http://{bind_host}:8080/v1"
     model: "gemma4-e4b-q4_0"
     temperature: 0.0
     request_timeout: 600.0
     max_tokens: 8192
   reader:
     provider: openai
-    base_url: "http://100.111.32.94:8080/v1"
+    base_url: "http://{bind_host}:8080/v1"
     model: "gemma4-e4b-q4_0"
     temperature: 0.7
   embedding:
     provider: ollama
-    base_url: "http://100.111.32.94:11434"
+    base_url: "http://{bind_host}:11434"
     model: "nomic-embed-text"
 indexing:
   chunk_size: 1000

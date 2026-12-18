@@ -3,19 +3,19 @@ llm_concurrent_requests: 1
 roles:
   extraction:
     provider: ollama
-    base_url: "http://100.111.32.94:11434"
+    base_url: "http://{bind_host}:11434"
     model: "qwen2.5:7b-instruct"
     temperature: 0.0
     request_timeout: 120.0
     max_tokens: 8192
   reader:
     provider: ollama
-    base_url: "http://100.111.32.94:11434"
+    base_url: "http://{bind_host}:11434"
     model: "qwen2.5:7b-instruct"
     temperature: 0.7
   embedding:
     provider: ollama
-    base_url: "http://100.111.32.94:11434"
+    base_url: "http://{bind_host}:11434"
     model: "nomic-embed-text"
 indexing:
   chunk_size: 1000

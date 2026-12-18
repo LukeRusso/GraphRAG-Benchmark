@@ -8,9 +8,12 @@ block, falling back to the legacy vLLM session for hosted_vllm roles.
 
 import os
 
-WORK = "/home/lru/bench-work"
-BENCH_ROOT = "/home/lru/bench-work/third_party/GraphRAG-Benchmark"
-PY = "/home/lru/graphrag/.venv/bin/python"
+from bench_harness.common.runtime import load_runtime, substitute
+
+_RUNTIME = load_runtime()
+WORK = _RUNTIME.bench_work
+BENCH_ROOT = _RUNTIME.bench_root
+PY = _RUNTIME.python
 SERVER_SESSIONS = (
     "vllm",
     "vllm34",
@@ -21,11 +24,11 @@ SERVER_SESSIONS = (
 )
 LEGACY_VLLM_COMMAND = (
     f"{WORK}/vllm-venv/bin/vllm serve Qwen/Qwen2.5-7B-Instruct-AWQ "
-    f"--host 100.111.32.94 --port 8000 --max-model-len 16384 "
+    f"--host {_RUNTIME.bind_host} --port 8000 --max-model-len 16384 "
     f"--gpu-memory-utilization 0.92 --max-num-seqs 16 --enable-prefix-caching "
     f">> {WORK}/logs/vllm.log 2>&1"
 )
-LEGACY_VLLM_HEALTH = "http://100.111.32.94:8000/v1/models"
+LEGACY_VLLM_HEALTH = f"http://{_RUNTIME.bind_host}:8000/v1/models"
 BOOT_GRACE_POLLS = 24
 
 
@@ -168,7 +171,7 @@ def load_profile(path):
     import yaml
 
     with open(path) as handle:
-        return yaml.safe_load(handle)
+        return substitute(yaml.safe_load(handle), _RUNTIME)
 
 
 def ensure_worker(profile_path):

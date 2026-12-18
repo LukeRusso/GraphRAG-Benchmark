@@ -10,6 +10,7 @@ Storage layout under the work directory:
     logs/{index,run,score}-<corpus>*.log
 """
 
+from bench_harness.graphrag.enqueue import cmd_enqueue, cmd_queue
 from bench_harness.graphrag.stages import (
     cmd_arm,
     cmd_extract,
@@ -18,7 +19,7 @@ from bench_harness.graphrag.stages import (
     cmd_score,
     cmd_status,
 )
-from bench_harness.graphrag.worker import cmd_enqueue, cmd_queue, cmd_worker
+from bench_harness.graphrag.worker import cmd_worker
 
 
 def build_parser():

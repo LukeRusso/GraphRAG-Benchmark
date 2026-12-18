@@ -1,4 +1,4 @@
-profile: local
+profile: ollama
 llm_concurrent_requests: 1
 roles:
   extraction:

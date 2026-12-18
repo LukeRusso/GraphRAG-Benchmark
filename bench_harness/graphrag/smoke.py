@@ -85,12 +85,12 @@ def verify_score(work, corpus=None, summary_path=None):
 
 def build_jobs(work, corpus, reader_profile, extract_profile):
     """Build the extract, arm, run, and score jobs for the smoke pipeline."""
+    from bench_harness.graphrag.enqueue import make_job
     from bench_harness.graphrag.variants import (
         downstream_variant_for,
         extract_settings_for,
         frozen_extract_variant,
     )
-    from bench_harness.graphrag.worker import make_job
 
     _, extract_variant = extract_settings_for(extract_profile, "metrics")
     extract_job = make_job("extract", corpus, extract_profile["profile"], extract_variant, priority=100)

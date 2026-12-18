@@ -8,7 +8,6 @@ count/hash manifests under the work directory. Deterministic for a fixed Bench S
 def corpus_records(bench_root):
     """Yield (corpus_name, text) for every corpus record in the Bench datasets."""
     import json
-    from pathlib import Path
 
     novel = json.loads((bench_root / "Datasets/Corpus/novel.json").read_text())
     for record in novel:
@@ -23,7 +22,7 @@ def token_count(text):
         import tiktoken
 
         return len(tiktoken.get_encoding("cl100k_base").encode(text)), "cl100k_base"
-    except Exception:
+    except (ImportError, KeyError, ValueError):
         return len(text) // 4, "chars_div_4_estimate"
 
 

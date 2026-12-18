@@ -385,6 +385,17 @@ def cmd_run(args):
         print(f"run {args.mode} {corpus} dry_run={args.dry_run}")
         if args.dry_run:
             continue
+        if sidecar.exists():
+            recorded = {
+                json.loads(line)["id"] for line in sidecar.read_text().splitlines() if line.strip()
+            }
+            present = set()
+            if results.exists():
+                present = {row["id"] for row in json.loads(results.read_text())}
+            if recorded != present:
+                print(f"clearing inconsistent sidecar/results for {corpus}", flush=True)
+                sidecar.unlink(missing_ok=True)
+                results.unlink(missing_ok=True)
         _ensure_server(profile)
         backend = backend_for(profile)
         before = backend.snapshot()

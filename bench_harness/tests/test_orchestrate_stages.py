@@ -116,6 +116,10 @@ def stub_run(monkeypatch, tmp_path, answers):
     def fake_run(cmd, **kwargs):
         results = cmd[cmd.index("--results") + 1]
         Path(results).write_text(json.dumps([{"id": str(i)} for i in range(answers)]))
+        sidecar_seen = cmd[cmd.index("--sidecar") + 1]
+        Path(sidecar_seen).with_suffix(".seen").write_text(
+            str(Path(sidecar_seen).exists())
+        )
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr("subprocess.run", fake_run)
@@ -142,6 +146,33 @@ def test_cmd_run_complete_results_pass(tmp_path, monkeypatch):
     results = json.loads((tmp_path / "results/global/Novel-X.json").read_text())
     assert len(results) == 3
     assert (tmp_path / "manifests/run-complete-global.json").exists()
+
+
+def test_cmd_run_sweeps_inconsistent_sidecar(tmp_path, monkeypatch):
+    """A sidecar ahead of results is cleared before the runner starts."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(json.dumps({"id": "0"}) + "\n" + json.dumps({"id": "1"}) + "\n")
+    orchestrate.cmd_run(run_args(tmp_path))
+    seen = (tmp_path / "results/global/Novel-X.sidecar.seen").read_text()
+    assert seen == "False"
+
+
+def test_cmd_run_keeps_consistent_sidecar(tmp_path, monkeypatch):
+    """Matching sidecar and results survive the pre-run sweep."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    results_dir = tmp_path / "results/global"
+    results_dir.mkdir(parents=True, exist_ok=True)
+    (results_dir / "Novel-X.json").write_text(
+        json.dumps([{"id": str(i)} for i in range(3)])
+    )
+    (results_dir / "Novel-X.sidecar.jsonl").write_text(
+        "".join(json.dumps({"id": str(i)}) + "\n" for i in range(3))
+    )
+    orchestrate.cmd_run(run_args(tmp_path))
+    seen = (results_dir / "Novel-X.sidecar.seen").read_text()
+    assert seen == "True"
 
 
 def test_cmd_arm_success_writes_complete(tmp_path, monkeypatch):

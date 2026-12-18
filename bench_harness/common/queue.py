@@ -77,7 +77,7 @@ def claim(work, job):
     running = queue_dirs(work)["running"] / f"{job['id']}.json"
     pending.rename(running)
     job = load_job(running)
-    job["started_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    job["started_at"] = datetime.datetime.now(datetime.UTC).isoformat()
     save_job(running, job)
     return job
 
@@ -86,7 +86,7 @@ def finish(work, job, state, detail):
     """Move a running job to its terminal state with a detail payload."""
     import datetime
 
-    job["finished_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    job["finished_at"] = datetime.datetime.now(datetime.UTC).isoformat()
     job["result"] = detail
     save_job(queue_dirs(work)["running"] / f"{job['id']}.json", job)
     (queue_dirs(work)["running"] / f"{job['id']}.json").rename(
@@ -113,6 +113,21 @@ def cancel(work, job_id):
     state, path = find_job(work, job_id)
     if state != "pending":
         return False
+    path.unlink()
+    return True
+
+
+def retry(work, job_id):
+    """Reset a done or failed job back to pending. Return True when retried."""
+    state, path = find_job(work, job_id)
+    if state not in ("done", "failed"):
+        return False
+    ensure_dirs(work)
+    job = load_job(path)
+    job["attempts"] = 0
+    for key in ("started_at", "finished_at", "last_error"):
+        job.pop(key, None)
+    save_job(queue_dirs(work)["pending"] / f"{job_id}.json", job)
     path.unlink()
     return True
 

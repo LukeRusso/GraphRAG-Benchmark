@@ -80,7 +80,7 @@ def build_parser():
     enqueue_p.add_argument("--timeout", type=int, default=300)
     enqueue_p.add_argument("--max-concurrent", type=int, default=16)
     queue_p = sub.add_parser("queue")
-    queue_p.add_argument("queue_action", choices=["list", "cancel"])
+    queue_p.add_argument("queue_action", choices=["list", "cancel", "retry"])
     queue_p.add_argument("job_id", nargs="?", default=None)
     worker_p = sub.add_parser("worker")
     worker_p.add_argument("--poll-seconds", type=int, default=15)

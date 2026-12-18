@@ -219,3 +219,62 @@ def test_run_timed_kills_group_on_timeout(tmp_path):
         time.sleep(0.1)
     else:
         raise AssertionError(f"grandchild {grandchild} still alive after group kill")
+
+
+from bench_harness.graphrag import smoke
+
+
+def test_smoke_manifest_exit_reads_exit_field(tmp_path):
+    """manifest_exit returns the exit value or None when unavailable."""
+    manifest = tmp_path / "manifests/example.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"exit": 3}))
+    assert smoke.manifest_exit(manifest) == 3
+    manifest.write_text(json.dumps({"exit": 0}))
+    assert smoke.manifest_exit(manifest) == 0
+    manifest.write_text(json.dumps({"other": 1}))
+    assert smoke.manifest_exit(manifest) is None
+    assert smoke.manifest_exit(tmp_path / "manifests/missing.json") is None
+
+
+def test_smoke_verify_run_count_mismatch(tmp_path):
+    """verify_run rejects short results and missing files."""
+    results = tmp_path / "results/local/Novel-X.json"
+    results.parent.mkdir(parents=True)
+    results.write_text(json.dumps([{"id": "0"}]))
+    assert smoke.verify_run(tmp_path, "Novel-X", expected=3) is False
+    assert smoke.verify_run(tmp_path, "Novel-X", expected=1) is True
+    assert (
+        smoke.verify_run(tmp_path, "Novel-X", results_path=tmp_path / "missing.json", expected=1)
+        is False
+    )
+
+
+def test_smoke_stage_state_finds_fake_queue_jobs(tmp_path):
+    """stage_state reports the directory holding a fake queue job."""
+    for state in ("pending", "running", "done", "failed"):
+        directory = tmp_path / "queue" / state
+        directory.mkdir(parents=True)
+        (directory / f"{state}-job.json").write_text(json.dumps({"id": f"{state}-job"}))
+    for state in ("pending", "running", "done", "failed"):
+        assert smoke.stage_state(tmp_path, f"{state}-job") == state
+    assert smoke.stage_state(tmp_path, "absent-job") is None
+
+
+def test_smoke_verify_extract_arm_and_score_paths(tmp_path):
+    """Verify helpers see only the files they are meant to check."""
+    extract_dir = tmp_path / "extract-index"
+    (extract_dir / "output").mkdir(parents=True)
+    assert smoke.verify_extract(tmp_path, index_dir=extract_dir) is False
+    for name in ("entities", "relationships", "text_units"):
+        (extract_dir / "output" / f"{name}.parquet").write_bytes(b"")
+    assert smoke.verify_extract(tmp_path, index_dir=extract_dir) is True
+    assert smoke.verify_arm(tmp_path, index_dir=extract_dir) is False
+    (extract_dir / "output" / "community_reports.parquet").write_bytes(b"")
+    assert smoke.verify_arm(tmp_path, index_dir=extract_dir) is True
+    summary = tmp_path / "scores/vllm-qwen34b/local/Novel-X/summary.json"
+    assert smoke.verify_score(tmp_path, "Novel-X") is False
+    summary.parent.mkdir(parents=True)
+    summary.write_text("{}")
+    assert smoke.verify_score(tmp_path, "Novel-X") is True
+

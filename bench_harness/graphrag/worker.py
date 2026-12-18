@@ -252,7 +252,7 @@ def cmd_enqueue(args):
 
 
 def cmd_queue(args):
-    """List queue states or cancel a pending job."""
+    """List queue states, cancel a pending job, or retry a finished job."""
     from bench_harness.common import queue as job_queue
 
     if args.queue_action == "cancel":
@@ -260,6 +260,13 @@ def cmd_queue(args):
             "cancelled"
             if job_queue.cancel(args.work, args.job_id)
             else "not pending (no change)"
+        )
+        return
+    if args.queue_action == "retry":
+        print(
+            "retried"
+            if job_queue.retry(args.work, args.job_id)
+            else "not done/failed (no change)"
         )
         return
     grouped = job_queue.list_jobs(args.work)

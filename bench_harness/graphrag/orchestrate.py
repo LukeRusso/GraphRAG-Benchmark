@@ -386,9 +386,14 @@ def cmd_run(args):
         if args.dry_run:
             continue
         if sidecar.exists():
-            recorded = {
-                json.loads(line)["id"] for line in sidecar.read_text().splitlines() if line.strip()
-            }
+            recorded = set()
+            for line in sidecar.read_text().splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    recorded.add(json.loads(line)["id"])
+                except (json.JSONDecodeError, KeyError):
+                    continue
             present = set()
             if results.exists():
                 present = {row["id"] for row in json.loads(results.read_text())}

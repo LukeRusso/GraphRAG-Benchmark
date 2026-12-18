@@ -1,4 +1,4 @@
-profile: gemma4e4b
+profile: gemma4-e4b-q4_0-llamacpp
 serve:
   session: llamasrv-gemma
   command: "{bench_work}/llama.cpp/build/bin/llama-server --model {bench_work}/models/gemma-4-e4b-q4_0-it.gguf --alias gemma4-e4b-q4_0 --host {bind_host} --port 8080 -c 131072 --parallel 8 -ngl 99 --jinja --metrics >> {work}/logs/llama-gemma.log 2>&1"

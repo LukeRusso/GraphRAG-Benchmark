@@ -1,4 +1,4 @@
-profile: api
+profile: gpt4o-mini-api
 llm_concurrent_requests: 10
 roles:
   extraction:

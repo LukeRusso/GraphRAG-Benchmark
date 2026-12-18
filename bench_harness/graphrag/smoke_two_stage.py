@@ -154,7 +154,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", type=Path, default=Path("/tmp/two-stage-smoke"))
     parser.add_argument("--fixture-input", type=Path, default=Path("/home/luke/git/masters/graphrag/tests/fixtures/min-csv/input"))
-    parser.add_argument("--profile", type=Path, default=Path(__file__).resolve().parents[1] / "graphrag/profiles/vllm.yaml")
+    parser.add_argument("--profile", type=Path, default=Path(__file__).resolve().parents[1] / "graphrag/profiles/qwen25-7b-awq-vllm.yaml")
     args = parser.parse_args()
 
     if args.work.exists():

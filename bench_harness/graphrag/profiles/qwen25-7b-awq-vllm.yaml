@@ -1,4 +1,4 @@
-profile: vllm
+profile: qwen25-7b-awq-vllm
 llm_concurrent_requests: 16
 roles:
   extraction:

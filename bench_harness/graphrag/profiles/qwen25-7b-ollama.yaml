@@ -1,4 +1,4 @@
-profile: ollama
+profile: qwen25-7b-ollama
 llm_concurrent_requests: 1
 roles:
   extraction:

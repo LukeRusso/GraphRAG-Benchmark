@@ -1,0 +1,69 @@
+"""Shared helpers for Bench harness stages and jobs."""
+
+
+def load_profile(path):
+    """Load a profile YAML file."""
+    import yaml
+
+    return yaml.safe_load(path.read_text())
+
+
+
+def is_extracted(index_dir):
+    """Return True when the Stage-A frozen graph tables are present."""
+    return all(
+        (index_dir / "output" / f"{name}.parquet").exists()
+        for name in ("entities", "relationships", "text_units")
+    )
+
+
+
+def corpus_names(work):
+    """Return corpus names in manifest order."""
+    import json
+
+    return [c["corpus_name"] for c in json.loads((work / "manifests/corpus.json").read_text())]
+
+
+
+def questions_file(bench_root, corpus):
+    """Return the Bench questions file for a corpus."""
+    subset = "medical" if corpus == "Medical" else "novel"
+    return bench_root / f"Datasets/Questions/{subset}_questions.json"
+
+
+
+def write_json(path, payload):
+    """Write a JSON payload, creating parent directories."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(__import__("json").dumps(payload, indent=2, default=str))
+
+
+
+def parquet_counts(index_dir):
+    """Return row counts for the standard index parquet tables."""
+    import pandas as pd
+
+    counts = {}
+    for name in ("entities", "relationships", "communities", "community_reports", "text_units"):
+        path = index_dir / "output" / f"{name}.parquet"
+        counts[name] = len(pd.read_parquet(path)) if path.exists() else None
+    return counts
+
+
+
+def is_indexed(index_dir):
+    """Return True when the index snapshot is complete."""
+    return (index_dir / "output/community_reports.parquet").exists()
+
+
+
+def sync_paths(paths, target):
+    """Rsync the given paths to a laptop-side mirror directory."""
+    import subprocess
+
+    existing = [str(p) for p in paths if p.exists()]
+    if not existing or not target:
+        return
+    subprocess.run(["rsync", "-a", *existing, target], check=False)
+

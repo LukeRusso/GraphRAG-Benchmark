@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bench_harness.graphrag import orchestrate
+from bench_harness.graphrag import stages, variants, worker
 
 
 def test_frozen_extract_variant_prefers_manifest(tmp_path):
@@ -17,18 +17,18 @@ def test_frozen_extract_variant_prefers_manifest(tmp_path):
     (manifests / "extract-complete.json").write_text(
         json.dumps({"variant": "extract-frozen-12345678"})
     )
-    assert orchestrate.frozen_extract_variant(tmp_path, {}) == "extract-frozen-12345678"
+    assert variants.frozen_extract_variant(tmp_path, {}) == "extract-frozen-12345678"
 
 
 def test_frozen_extract_variant_falls_back_without_manifest(tmp_path, monkeypatch):
     """Without a manifest, the profile's own extract variant is used."""
     monkeypatch.setattr(
-        orchestrate,
+        variants,
         "extract_settings_for",
         lambda profile, metrics_dir: (None, "extract-profile-99999999"),
     )
     assert (
-        orchestrate.frozen_extract_variant(tmp_path, {}) == "extract-profile-99999999"
+        variants.frozen_extract_variant(tmp_path, {}) == "extract-profile-99999999"
     )
 
 
@@ -47,34 +47,34 @@ def arm_args(tmp_path):
 def stub_arm(monkeypatch, stage_exit):
     """Stub cmd_arm dependencies so execute_stage returns stage_exit."""
     monkeypatch.setattr(
-        orchestrate, "load_profile", lambda path: {"profile": "qwen34b"}
+        stages, "load_profile", lambda path: {"profile": "qwen34b"}
     )
     monkeypatch.setattr(
-        orchestrate,
+        variants,
         "extract_settings_for",
         lambda profile, metrics_dir: (None, "extract-frozen-12345678"),
     )
     monkeypatch.setattr(
-        orchestrate,
+        stages,
         "downstream_variant_for",
         lambda profile, arm, variant: "leiden-deadbeef",
     )
     monkeypatch.setattr(
-        orchestrate,
+        stages,
         "downstream_settings_for",
         lambda profile, arm, extract_dir, extract_variant, metrics_dir: (
             "settings: {}",
             "leiden-deadbeef",
         ),
     )
-    monkeypatch.setattr(orchestrate, "execute_stage", lambda *a, **k: stage_exit)
+    monkeypatch.setattr(stages, "execute_stage", lambda *a, **k: stage_exit)
 
 
 def test_cmd_arm_exits_nonzero_on_stage_failure(tmp_path, monkeypatch):
     """A failed stage makes cmd_arm exit 1 without writing arm-complete."""
     stub_arm(monkeypatch, 1)
     with pytest.raises(SystemExit) as raised:
-        orchestrate.cmd_arm(arm_args(tmp_path))
+        stages.cmd_arm(arm_args(tmp_path))
     assert raised.value.code == 1
     assert not (tmp_path / "manifests/arm-complete.json").exists()
 
@@ -104,13 +104,13 @@ def stub_run(monkeypatch, tmp_path, answers):
     index_dir.mkdir(parents=True)
     (index_dir / "community_reports.parquet").write_bytes(b"")
     monkeypatch.setattr(
-        orchestrate, "load_profile", lambda path: {"profile": "x", "roles": {}}
+        stages, "load_profile", lambda path: {"profile": "x", "roles": {}}
     )
     monkeypatch.setattr(
-        orchestrate, "variant_for", lambda profile, arm, work: "leiden-x"
+        stages, "variant_for", lambda profile, arm, work: "leiden-x"
     )
     monkeypatch.setattr(
-        orchestrate, "questions_file", lambda bench_root, corpus: questions
+        stages, "questions_file", lambda bench_root, corpus: questions
     )
 
     def fake_run(cmd, **kwargs):
@@ -132,7 +132,7 @@ def test_cmd_run_incomplete_results_retry(tmp_path, monkeypatch):
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text("{}\n")
     with pytest.raises(SystemExit) as raised:
-        orchestrate.cmd_run(run_args(tmp_path))
+        stages.cmd_run(run_args(tmp_path))
     assert raised.value.code == 1
     assert not (tmp_path / "results/global/Novel-X.json").exists()
     assert not sidecar.exists()
@@ -142,7 +142,7 @@ def test_cmd_run_incomplete_results_retry(tmp_path, monkeypatch):
 def test_cmd_run_complete_results_pass(tmp_path, monkeypatch):
     """A full results file lets cmd_run finish and write run-complete."""
     stub_run(monkeypatch, tmp_path, answers=3)
-    orchestrate.cmd_run(run_args(tmp_path))
+    stages.cmd_run(run_args(tmp_path))
     results = json.loads((tmp_path / "results/global/Novel-X.json").read_text())
     assert len(results) == 3
     assert (tmp_path / "manifests/run-complete-global.json").exists()
@@ -154,7 +154,7 @@ def test_cmd_run_sweeps_inconsistent_sidecar(tmp_path, monkeypatch):
     sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text(json.dumps({"id": "0"}) + "\n" + json.dumps({"id": "1"}) + "\n")
-    orchestrate.cmd_run(run_args(tmp_path))
+    stages.cmd_run(run_args(tmp_path))
     seen = (tmp_path / "results/global/Novel-X.sidecar.seen").read_text()
     assert seen == "False"
 
@@ -170,7 +170,7 @@ def test_cmd_run_keeps_consistent_sidecar(tmp_path, monkeypatch):
     (results_dir / "Novel-X.sidecar.jsonl").write_text(
         "".join(json.dumps({"id": str(i)}) + "\n" for i in range(3))
     )
-    orchestrate.cmd_run(run_args(tmp_path))
+    stages.cmd_run(run_args(tmp_path))
     seen = (results_dir / "Novel-X.sidecar.seen").read_text()
     assert seen == "True"
 
@@ -178,7 +178,7 @@ def test_cmd_run_keeps_consistent_sidecar(tmp_path, monkeypatch):
 def test_cmd_arm_success_writes_complete(tmp_path, monkeypatch):
     """A successful stage lets cmd_arm finish and write arm-complete."""
     stub_arm(monkeypatch, 0)
-    orchestrate.cmd_arm(arm_args(tmp_path))
+    stages.cmd_arm(arm_args(tmp_path))
     complete = json.loads((tmp_path / "manifests/arm-complete.json").read_text())
     assert complete == {"variant": "leiden-deadbeef", "arm": "leiden"}
 
@@ -187,7 +187,7 @@ def test_run_timed_returns_exit_code(tmp_path):
     """_run_timed returns the child exit code."""
     log_path = tmp_path / "child.log"
     with log_path.open("w") as log:
-        rc = orchestrate._run_timed(
+        rc = worker._run_timed(
             [sys.executable, "-c", "raise SystemExit(3)"], tmp_path, log, None, 30
         )
     assert rc == 3
@@ -204,7 +204,7 @@ def test_run_timed_kills_group_on_timeout(tmp_path):
     )
     started = time.monotonic()
     with (tmp_path / "child.log").open("w") as log:
-        rc = orchestrate._run_timed(
+        rc = worker._run_timed(
             [sys.executable, "-c", script], tmp_path, log, None, 2
         )
     assert rc == -9

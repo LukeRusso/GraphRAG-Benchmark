@@ -1,0 +1,10 @@
+[Unit]
+Description=GraphRAG-Bench indexing watchdog
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=@BENCH_ROOT@
+ExecStart=@PYTHON@ -m bench_harness.common.watchdog
+KillMode=none

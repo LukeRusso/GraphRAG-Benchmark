@@ -1,0 +1,11 @@
+[Unit]
+Description=Run GraphRAG-Bench indexing watchdog every 30 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+AccuracySec=1min
+Unit=bench-watchdog.service
+
+[Install]
+WantedBy=timers.target

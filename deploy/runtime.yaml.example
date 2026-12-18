@@ -1,0 +1,9 @@
+# Runtime configuration for one deployment machine.
+# Copy to runtime.yaml (or point BENCH_RUNTIME at any file with these keys)
+# and adjust paths/addresses. Values below are the desktop defaults.
+bind_host: "100.111.32.94"
+bench_work: "/home/lru/bench-work"
+work: "/home/lru/bench-work/work"
+bench_root: "/home/lru/bench-work/third_party/GraphRAG-Benchmark"
+python: "/home/lru/graphrag/.venv/bin/python"
+bench_python: "/home/lru/bench-work/bench-venv/bin/python"

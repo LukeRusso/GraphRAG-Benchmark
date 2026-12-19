@@ -95,9 +95,7 @@ async def main_async(args):
     import asyncio
     import json
     import time
-    from pathlib import Path
 
-    import pandas as pd
     from graphrag.config.load_config import load_config
 
     if not args.root.exists():
@@ -123,10 +121,20 @@ async def main_async(args):
         """Answer one question under the concurrency semaphore and record it."""
         async with semaphore:
             started = time.time()
-            response, context_data = await run_question(
-                args.mode, config, tables, question["question"],
-                args.community_level, args.response_type,
-            )
+            try:
+                response, context_data = await asyncio.wait_for(
+                    run_question(
+                        args.mode, config, tables, question["question"],
+                        args.community_level, args.response_type,
+                    ),
+                    timeout=args.question_timeout,
+                )
+            except TimeoutError:
+                print(
+                    f"question {question['id']} timed out after {args.question_timeout}s",
+                    flush=True,
+                )
+                raise
             pieces, ids = render_context(context_data)
             sidecar_record = {
                 "id": question["id"],
@@ -188,6 +196,7 @@ def main(argv=None):
     parser.add_argument("--response-type", default="multiple paragraphs")
     parser.add_argument("--max-questions", type=int, default=None)
     parser.add_argument("--concurrency", type=int, default=8)
+    parser.add_argument("--question-timeout", type=float, default=1800)
     parser.add_argument("--results", required=True, type=Path)
     parser.add_argument("--sidecar", required=True, type=Path)
     args = parser.parse_args(argv)

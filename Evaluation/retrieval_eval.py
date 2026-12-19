@@ -8,9 +8,8 @@ from langchain_core.language_models import BaseLanguageModel
 from langchain_core.embeddings import Embeddings
 from datasets import Dataset
 from langchain_openai import ChatOpenAI
-from langchain_community.embeddings import HuggingFaceBgeEmbeddings
 from ragas.embeddings import LangchainEmbeddingsWrapper
-from Evaluation.metrics import compute_context_relevance, compute_evidence_recall
+from Evaluation.metrics import compute_context_relevance_v2 as compute_context_relevance, compute_evidence_recall
 from langchain_ollama import OllamaEmbeddings
 from Evaluation.llm import OllamaClient,OllamaWrapper
 
@@ -110,7 +109,7 @@ async def evaluate_sample(
 ) -> Dict[str, float]:
     """Evaluate retrieval metrics for a single sample"""
     # Evaluate both metrics in parallel
-    relevance_task = compute_context_relevance(question, contexts, llm)
+    relevance_task = compute_context_relevance(question, contexts, evidences, llm)
     recall_task = compute_evidence_recall(question, contexts, evidences, llm)
     
     # Wait for both tasks to complete
@@ -151,8 +150,7 @@ async def main(args: argparse.Namespace):
             }
         )
         
-        # Initialize the embedding model
-        embedding = HuggingFaceBgeEmbeddings(model_name=args.embedding_model)
+        embedding = None
 
     elif args.mode == "ollama":
         ollama_client = OllamaClient(base_url=args.base_url)

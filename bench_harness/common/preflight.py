@@ -74,6 +74,7 @@ def leftover_tokens(value):
 def check_runtime(runtime):
     """Check that the runtime directories and interpreters exist."""
     import os
+    import subprocess
     from pathlib import Path
 
     checks = []
@@ -85,6 +86,29 @@ def check_runtime(runtime):
         p = Path(v) if v else None
         ok = p is not None and p.is_file() and os.access(p, os.X_OK)
         checks.append(_check(f"runtime:{n}", ok, v or "not set"))
+    bench_python = getattr(runtime, "bench_python", "") or ""
+    try:
+        probe = subprocess.run(
+            [
+                bench_python,
+                "-c",
+                "import langchain_core, langchain_openai, pydantic",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        imports_ok = probe.returncode == 0
+    except (OSError, TypeError, ValueError, subprocess.TimeoutExpired):
+        imports_ok = False
+    checks.append(
+        _check(
+            "runtime:bench_python:imports",
+            imports_ok,
+            bench_python or "not set",
+        )
+    )
     return checks
 
 

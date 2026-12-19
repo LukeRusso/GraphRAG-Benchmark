@@ -1,4 +1,5 @@
 import sys
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -35,6 +36,13 @@ def good_runtime(tmp_path):
         bench_root=str(tmp_path / "bench_root"),
         python=sys.executable,
         bench_python=sys.executable,
+    )
+
+
+def stub_bench_imports(monkeypatch, returncode=0):
+    """Stub subprocess.run so the bench_python import probe reports returncode."""
+    monkeypatch.setattr(
+        "subprocess.run", lambda *a, **k: SimpleNamespace(returncode=returncode)
     )
 
 
@@ -123,8 +131,9 @@ def test_check_tokens_pass_and_fail():
     assert "nope" in result.detail
 
 
-def test_check_runtime_real_paths_pass(tmp_path):
+def test_check_runtime_real_paths_pass(tmp_path, monkeypatch):
     """Existing directories and executable interpreters pass."""
+    stub_bench_imports(monkeypatch)
     checks = check_runtime(good_runtime(tmp_path))
     assert all(check.ok for check in checks)
     assert {check.name for check in checks} == {
@@ -133,7 +142,54 @@ def test_check_runtime_real_paths_pass(tmp_path):
         "runtime:bench_root",
         "runtime:python",
         "runtime:bench_python",
+        "runtime:bench_python:imports",
     }
+
+
+def test_check_runtime_bench_imports_pass(tmp_path, monkeypatch):
+    """The bench_python import probe passes on exit 0 with the driver deps."""
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        """Record the probe command and report success."""
+        seen.append((cmd, kwargs))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    runtime = good_runtime(tmp_path)
+    checks = {c.name: c for c in check_runtime(runtime)}
+    assert checks["runtime:bench_python:imports"].ok is True
+    assert seen[0][0] == [
+        runtime.bench_python,
+        "-c",
+        "import langchain_core, langchain_openai, pydantic",
+    ]
+    assert seen[0][1]["timeout"] == 30
+
+
+def test_check_runtime_bench_imports_fail_names_bench_python(tmp_path, monkeypatch):
+    """The bench_python import probe fails naming bench_python on nonzero exit."""
+    stub_bench_imports(monkeypatch, returncode=1)
+    runtime = good_runtime(tmp_path)
+    checks = {c.name: c for c in check_runtime(runtime)}
+    result = checks["runtime:bench_python:imports"]
+    assert result.ok is False
+    assert runtime.bench_python in result.detail
+
+
+def test_check_runtime_bench_imports_missing_binary_fails(tmp_path, monkeypatch):
+    """The bench_python import probe fails when the interpreter cannot start."""
+
+    def fake_run(cmd, **kwargs):
+        """Report a missing interpreter binary."""
+        raise FileNotFoundError(cmd[0])
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    runtime = good_runtime(tmp_path)
+    checks = {c.name: c for c in check_runtime(runtime)}
+    result = checks["runtime:bench_python:imports"]
+    assert result.ok is False
+    assert runtime.bench_python in result.detail
 
 
 def test_check_runtime_missing_paths_fail(tmp_path):
@@ -253,8 +309,9 @@ def test_check_server_no_server_needed_passes():
     assert result.ok is True
 
 
-def test_run_preflight_happy_path(tmp_path):
+def test_run_preflight_happy_path(tmp_path, monkeypatch):
     """A valid profile on a valid runtime passes end to end."""
+    stub_bench_imports(monkeypatch)
     runtime = good_runtime(tmp_path)
     path = write_profile(tmp_path, good_profile())
     report = run_preflight(path, runtime, env={}, healthy_fn=lambda url: True)
@@ -272,8 +329,9 @@ def test_run_preflight_happy_path(tmp_path):
     assert by_name(report)["settings:index_settings"].detail.startswith("testprof-")
 
 
-def test_run_preflight_substitutes_runtime_tokens(tmp_path):
+def test_run_preflight_substitutes_runtime_tokens(tmp_path, monkeypatch):
     """Tokenised profile values are substituted before checking."""
+    stub_bench_imports(monkeypatch)
     runtime = good_runtime(tmp_path)
     profile = good_profile()
     profile["roles"]["extraction"]["base_url"] = "http://{bind_host}:9/v1"
@@ -318,8 +376,9 @@ def test_run_preflight_missing_file_fails_load(tmp_path):
     assert "settings:index_settings" not in by_name(report)
 
 
-def test_run_preflight_without_profile_checks_runtime_only(tmp_path):
+def test_run_preflight_without_profile_checks_runtime_only(tmp_path, monkeypatch):
     """Omitting the profile path runs only the runtime checks."""
+    stub_bench_imports(monkeypatch)
     report = run_preflight(runtime=good_runtime(tmp_path))
     assert report.ok is True
     assert all(c.name.startswith("runtime:") for c in report.checks)
@@ -334,8 +393,9 @@ def test_report_failures():
     assert [c.name for c in report.failures] == ["b"]
 
 
-def test_main_returns_zero_and_prints_passes(tmp_path, capsys):
+def test_main_returns_zero_and_prints_passes(tmp_path, capsys, monkeypatch):
     """The CLI exits 0 and prints PASS lines for a valid setup."""
+    stub_bench_imports(monkeypatch)
     runtime = good_runtime(tmp_path)
     runtime_path = tmp_path / "runtime.yaml"
     runtime_path.write_text(

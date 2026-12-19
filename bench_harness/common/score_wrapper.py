@@ -118,6 +118,10 @@ def main(argv=None):
         "results_sha256": hashlib.sha256(args.results.read_bytes()).hexdigest(),
         "judge_mode": args.judge_mode,
         "judge_model": args.judge_model,
+        "judge_temperature": 0.0,
+        "judge_seed": 42,
+        "judge_timeout_s": args.timeout,
+        "embedding_model": "BAAI/bge-large-en-v1.5",
         "timeout_s": args.timeout,
         "n_questions": len(results),
         "n_truncated_retrieval": sum(

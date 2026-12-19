@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bench_harness.graphrag import build_stages, stages, variants, worker
+from bench_harness.graphrag import build_stages, stages, support, variants, worker
 
 
 def test_frozen_extract_variant_prefers_manifest(tmp_path):
@@ -277,3 +278,171 @@ def test_smoke_verify_extract_arm_and_score_paths(tmp_path):
     summary.parent.mkdir(parents=True)
     summary.write_text("{}")
     assert smoke.verify_score(tmp_path, "Novel-X") is True
+
+
+def stub_gpu_run(monkeypatch, result=None, error=None):
+    """Stub subprocess.run for gpu_snapshot with a canned result or error."""
+
+    def fake_run(cmd, **kwargs):
+        """Return the canned result or raise the canned error."""
+        if error is not None:
+            raise error
+        return result
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+
+def test_gpu_snapshot_parses_first_line(monkeypatch):
+    """gpu_snapshot parses the first nvidia-smi CSV line into floats."""
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        """Record the command and return a canned two-GPU listing."""
+        seen.append((cmd, kwargs))
+        return SimpleNamespace(
+            returncode=0, stdout="42, 2048, 55, 100.5\n99, 1, 1, 1\n"
+        )
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    assert support.gpu_snapshot() == {
+        "util_pct": 42.0,
+        "mem_used_mib": 2048.0,
+        "temp_c": 55.0,
+        "power_w": 100.5,
+    }
+    assert seen[0][0][0] == "nvidia-smi"
+    assert seen[0][1]["timeout"] == 10
+    assert seen[0][1]["check"] is False
+
+
+def test_gpu_snapshot_none_on_nonzero_exit(monkeypatch):
+    """gpu_snapshot returns None when nvidia-smi exits nonzero."""
+    stub_gpu_run(
+        monkeypatch,
+        result=SimpleNamespace(returncode=1, stdout="42, 2048, 55, 100.5\n"),
+    )
+    assert support.gpu_snapshot() is None
+
+
+def test_gpu_snapshot_none_on_parse_error(monkeypatch):
+    """gpu_snapshot returns None on unparsable or empty nvidia-smi output."""
+    stub_gpu_run(
+        monkeypatch,
+        result=SimpleNamespace(returncode=0, stdout="not,numbers,here,x\n"),
+    )
+    assert support.gpu_snapshot() is None
+    stub_gpu_run(monkeypatch, result=SimpleNamespace(returncode=0, stdout=""))
+    assert support.gpu_snapshot() is None
+
+
+def test_gpu_snapshot_none_when_binary_missing(monkeypatch):
+    """gpu_snapshot returns None when nvidia-smi is not installed."""
+    stub_gpu_run(monkeypatch, error=FileNotFoundError("nvidia-smi"))
+    assert support.gpu_snapshot() is None
+
+
+def test_gpu_snapshot_none_on_timeout(monkeypatch):
+    """gpu_snapshot returns None when nvidia-smi times out."""
+    stub_gpu_run(
+        monkeypatch, error=subprocess.TimeoutExpired(cmd="nvidia-smi", timeout=10)
+    )
+    assert support.gpu_snapshot() is None
+
+
+def test_run_queries_usage_manifest_records_gpu_snapshots(tmp_path, monkeypatch):
+    """The usage manifest carries gpu_before and gpu_after when available."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    before = {"util_pct": 10.0, "mem_used_mib": 100.0, "temp_c": 40.0, "power_w": 50.0}
+    after = {"util_pct": 90.0, "mem_used_mib": 900.0, "temp_c": 70.0, "power_w": 200.0}
+    snapshots = iter([before, after])
+    monkeypatch.setattr(stages, "gpu_snapshot", lambda: next(snapshots))
+    stages.run_queries(run_args(tmp_path))
+    usage = json.loads((tmp_path / "manifests/usage-Novel-X-global.json").read_text())
+    assert usage["gpu_before"] == before
+    assert usage["gpu_after"] == after
+
+
+def test_run_queries_usage_manifest_omits_missing_gpu_snapshots(tmp_path, monkeypatch):
+    """The usage manifest omits GPU keys when no snapshot is available."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    monkeypatch.setattr(stages, "gpu_snapshot", lambda: None)
+    stages.run_queries(run_args(tmp_path))
+    usage = json.loads((tmp_path / "manifests/usage-Novel-X-global.json").read_text())
+    assert "gpu_before" not in usage
+    assert "gpu_after" not in usage
+
+
+def stub_execute_stage(monkeypatch, tmp_path, snapshots):
+    """Stub execute_stage dependencies and return its arguments."""
+    index_dir = tmp_path / "index"
+    index_dir.mkdir()
+    values = iter(snapshots)
+
+    class FakeBackend:
+        """Fake served-metrics backend with no metrics endpoint."""
+
+        name = "none"
+
+        def snapshot(self):
+            """Return an empty snapshot."""
+            return {}
+
+    monkeypatch.setattr(build_stages, "_ensure_server", lambda profile: None)
+    monkeypatch.setattr(build_stages, "gpu_snapshot", lambda: next(values))
+    monkeypatch.setattr(build_stages, "parquet_counts", lambda index_dir: {})
+    monkeypatch.setattr(
+        "bench_harness.common.served_metrics.backend_for",
+        lambda profile: FakeBackend(),
+    )
+    monkeypatch.setattr(
+        "bench_harness.common.served_metrics.diff", lambda before, after: {}
+    )
+    monkeypatch.setattr(
+        "bench_harness.common.cache_audit.finish_reason_counts", lambda path: {}
+    )
+    monkeypatch.setattr(
+        "subprocess.run", lambda cmd, **kwargs: SimpleNamespace(returncode=0)
+    )
+    args = SimpleNamespace(
+        work=tmp_path, api_key="test", python="python3", sync_to=None
+    )
+    return args, index_dir, tmp_path / "manifests/stage.json"
+
+
+def run_execute_stage(args, index_dir, manifest_path):
+    """Run execute_stage against the stubbed arguments."""
+    return build_stages.execute_stage(
+        args,
+        {"profile": "x"},
+        "Novel-X",
+        "variant-x",
+        index_dir,
+        manifest_path,
+        "extract_graph",
+        "standard",
+        "stage.log",
+    )
+
+
+def test_execute_stage_manifest_records_gpu_snapshots(tmp_path, monkeypatch):
+    """The stage manifest carries gpu_before and gpu_after when available."""
+    before = {"util_pct": 10.0, "mem_used_mib": 100.0, "temp_c": 40.0, "power_w": 50.0}
+    after = {"util_pct": 90.0, "mem_used_mib": 900.0, "temp_c": 70.0, "power_w": 200.0}
+    args, index_dir, manifest_path = stub_execute_stage(
+        monkeypatch, tmp_path, [before, after]
+    )
+    assert run_execute_stage(args, index_dir, manifest_path) == 0
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["gpu_before"] == before
+    assert manifest["gpu_after"] == after
+
+
+def test_execute_stage_manifest_omits_missing_gpu_snapshots(tmp_path, monkeypatch):
+    """The stage manifest omits GPU keys when no snapshot is available."""
+    args, index_dir, manifest_path = stub_execute_stage(
+        monkeypatch, tmp_path, [None, None]
+    )
+    assert run_execute_stage(args, index_dir, manifest_path) == 0
+    manifest = json.loads(manifest_path.read_text())
+    assert "gpu_before" not in manifest
+    assert "gpu_after" not in manifest

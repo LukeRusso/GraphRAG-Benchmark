@@ -3,6 +3,7 @@
 from bench_harness.graphrag.stages import _args_runtime, _ensure_server
 from bench_harness.graphrag.support import (
     corpus_names,
+    gpu_snapshot,
     is_extracted,
     is_indexed,
     load_profile,
@@ -159,6 +160,7 @@ def execute_stage(
     _ensure_server(profile)
     backend = backend_for(profile)
     before = backend.snapshot()
+    gpu_before = gpu_snapshot()
     if backend.name != "none" and before is None:
         raise SystemExit(
             f"{backend.name} metrics endpoint unreachable; refusing to index unmeasured"
@@ -211,6 +213,11 @@ def execute_stage(
             k: round(v["overall"], 1) for k, v in stats.get("workflows", {}).items()
         }
     manifest["counts"] = parquet_counts(index_dir)
+    gpu_after = gpu_snapshot()
+    if gpu_before is not None:
+        manifest["gpu_before"] = gpu_before
+    if gpu_after is not None:
+        manifest["gpu_after"] = gpu_after
     write_json(manifest_path, manifest)
     print(f"{stage} {corpus} exit={returncode} elapsed={elapsed}s")
     if args.sync_to:

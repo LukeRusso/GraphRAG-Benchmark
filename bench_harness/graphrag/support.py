@@ -70,3 +70,41 @@ def sync_paths(paths, target):
     if not existing or not target:
         return
     subprocess.run(["rsync", "-a", *existing, target], check=False)
+
+
+def gpu_snapshot():
+    """Return the first GPU's utilisation snapshot, or None when unavailable."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=utilization.gpu,memory.used,temperature.gpu,power.draw",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode != 0:
+            return None
+        util_pct, mem_used_mib, temp_c, power_w = [
+            float(part) for part in result.stdout.splitlines()[0].split(",")
+        ][:4]
+    except (
+        AttributeError,
+        IndexError,
+        OSError,
+        TypeError,
+        ValueError,
+        subprocess.TimeoutExpired,
+    ):
+        return None
+    return {
+        "util_pct": util_pct,
+        "mem_used_mib": mem_used_mib,
+        "temp_c": temp_c,
+        "power_w": power_w,
+    }

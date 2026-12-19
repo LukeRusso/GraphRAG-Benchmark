@@ -2,6 +2,7 @@
 
 from bench_harness.graphrag.support import (
     corpus_names,
+    gpu_snapshot,
     is_extracted,
     is_indexed,
     load_profile,
@@ -100,6 +101,7 @@ def run_queries(args):
         _ensure_server(profile)
         backend = backend_for(profile)
         before = backend.snapshot()
+        gpu_before = gpu_snapshot()
         started = time.time()
         log_path = args.work / "logs" / f"query-{corpus}-{args.mode}.log"
         with log_path.open("w") as log:
@@ -155,6 +157,11 @@ def run_queries(args):
             if sidecar.exists()
             else 0,
         }
+        gpu_after = gpu_snapshot()
+        if gpu_before is not None:
+            usage["gpu_before"] = gpu_before
+        if gpu_after is not None:
+            usage["gpu_after"] = gpu_after
         write_json(args.work / "manifests" / f"usage-{corpus}-{args.mode}.json", usage)
         print(f"ran {corpus} exit={returncode} elapsed={usage['elapsed_s']}s")
         if returncode != 0:

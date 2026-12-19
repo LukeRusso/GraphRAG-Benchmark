@@ -10,12 +10,14 @@ Storage layout under the work directory:
     logs/{build_index,query,score}-<corpus>*.log
 """
 
-from bench_harness.graphrag.enqueue import cmd_enqueue, cmd_queue
-from bench_harness.graphrag.stages import (
-    cmd_status,
+from bench_harness.graphrag.build_stages import (
     run_build_communities,
     run_build_index,
     run_extract_graph,
+)
+from bench_harness.graphrag.enqueue import cmd_enqueue, cmd_queue
+from bench_harness.graphrag.stages import (
+    cmd_status,
     run_queries,
     run_score,
 )

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bench_harness.graphrag import stages, variants, worker
+from bench_harness.graphrag import build_stages, stages, variants, worker
 
 
 def test_frozen_extract_variant_prefers_manifest(tmp_path):
@@ -45,7 +45,7 @@ def arm_args(tmp_path):
 def stub_arm(monkeypatch, stage_exit):
     """Stub run_build_communities dependencies so execute_stage returns stage_exit."""
     monkeypatch.setattr(
-        stages, "load_profile", lambda path, runtime=None: {"profile": "qwen34b"}
+        build_stages, "load_profile", lambda path, runtime=None: {"profile": "qwen34b"}
     )
     monkeypatch.setattr(
         variants,
@@ -53,26 +53,26 @@ def stub_arm(monkeypatch, stage_exit):
         lambda profile, metrics_dir, **kwargs: (None, "extract-frozen-12345678"),
     )
     monkeypatch.setattr(
-        stages,
+        build_stages,
         "downstream_variant_for",
         lambda profile, arm, variant, **kwargs: "leiden-deadbeef",
     )
     monkeypatch.setattr(
-        stages,
+        build_stages,
         "downstream_settings_for",
         lambda profile, arm, extract_dir, extract_variant, metrics_dir, **kwargs: (
             "settings: {}",
             "leiden-deadbeef",
         ),
     )
-    monkeypatch.setattr(stages, "execute_stage", lambda *a, **k: stage_exit)
+    monkeypatch.setattr(build_stages, "execute_stage", lambda *a, **k: stage_exit)
 
 
 def test_run_build_communities_exits_nonzero_on_stage_failure(tmp_path, monkeypatch):
     """A failed stage makes run_build_communities exit 1 without writing build_communities-complete."""
     stub_arm(monkeypatch, 1)
     with pytest.raises(SystemExit) as raised:
-        stages.run_build_communities(arm_args(tmp_path))
+        build_stages.run_build_communities(arm_args(tmp_path))
     assert raised.value.code == 1
     assert not (tmp_path / "manifests/build_communities-complete.json").exists()
 
@@ -176,7 +176,7 @@ def test_run_queries_keeps_consistent_sidecar(tmp_path, monkeypatch):
 def test_run_build_communities_success_writes_complete(tmp_path, monkeypatch):
     """A successful stage lets run_build_communities finish and write build_communities-complete."""
     stub_arm(monkeypatch, 0)
-    stages.run_build_communities(arm_args(tmp_path))
+    build_stages.run_build_communities(arm_args(tmp_path))
     complete = json.loads(
         (tmp_path / "manifests/build_communities-complete.json").read_text()
     )

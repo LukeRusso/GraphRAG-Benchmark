@@ -10,10 +10,18 @@ def load_snapshot(output_dir):
     import pandas as pd
 
     tables = {}
-    for name in ("entities", "relationships", "communities", "community_reports", "text_units"):
+    for name in (
+        "entities",
+        "relationships",
+        "communities",
+        "community_reports",
+        "text_units",
+    ):
         tables[name] = pd.read_parquet(output_dir / f"{name}.parquet")
     covariates_path = output_dir / "covariates.parquet"
-    tables["covariates"] = pd.read_parquet(covariates_path) if covariates_path.exists() else None
+    tables["covariates"] = (
+        pd.read_parquet(covariates_path) if covariates_path.exists() else None
+    )
     return tables
 
 
@@ -25,7 +33,11 @@ def render_context(context_data):
         return pieces, ids
     if isinstance(context_data, str):
         return [context_data], ids
-    items = context_data.items() if isinstance(context_data, dict) else enumerate(context_data)
+    items = (
+        context_data.items()
+        if isinstance(context_data, dict)
+        else enumerate(context_data)
+    )
     for name, frame in items:
         if frame is None:
             continue
@@ -55,11 +67,11 @@ def response_text(response):
 
 
 async def run_question(mode, config, tables, question, community_level, response_type):
-    """Answer one question in the given mode; return (response, context_data)."""
+    """Answer one question; return (response, context_data, attribution_mode, contributing)."""
     from graphrag.api.query import basic_search, global_search, local_search
 
     if mode == "local":
-        return await local_search(
+        response, context_data = await local_search(
             config=config,
             entities=tables["entities"],
             communities=tables["communities"],
@@ -71,8 +83,14 @@ async def run_question(mode, config, tables, question, community_level, response
             response_type=response_type,
             query=question,
         )
+        return response, context_data, None, None
     if mode == "global":
-        return await global_search(
+        (
+            response,
+            context_data,
+            contributing_context_data,
+            attribution_mode,
+        ) = await global_search(
             config=config,
             entities=tables["entities"],
             communities=tables["communities"],
@@ -81,13 +99,16 @@ async def run_question(mode, config, tables, question, community_level, response
             dynamic_community_selection=False,
             response_type=response_type,
             query=question,
+            return_contributing=True,
         )
-    return await basic_search(
+        return response, context_data, attribution_mode, contributing_context_data
+    response, context_data = await basic_search(
         config=config,
         text_units=tables["text_units"],
         response_type=response_type,
         query=question,
     )
+    return response, context_data, None, None
 
 
 async def main_async(args):
@@ -102,7 +123,11 @@ async def main_async(args):
         raise SystemExit(f"project root not found: {args.root}")
     config = load_config(args.root)
     tables = load_snapshot(args.root / "output")
-    questions = [q for q in json.loads(args.questions_file.read_text()) if q["source"] == args.corpus]
+    questions = [
+        q
+        for q in json.loads(args.questions_file.read_text())
+        if q["source"] == args.corpus
+    ]
     if args.max_questions:
         questions = questions[: args.max_questions]
 
@@ -122,10 +147,19 @@ async def main_async(args):
         async with semaphore:
             started = time.time()
             try:
-                response, context_data = await asyncio.wait_for(
+                (
+                    response,
+                    context_data,
+                    attribution_mode,
+                    contributing_context_data,
+                ) = await asyncio.wait_for(
                     run_question(
-                        args.mode, config, tables, question["question"],
-                        args.community_level, args.response_type,
+                        args.mode,
+                        config,
+                        tables,
+                        question["question"],
+                        args.community_level,
+                        args.response_type,
                     ),
                     timeout=args.question_timeout,
                 )
@@ -135,7 +169,16 @@ async def main_async(args):
                     flush=True,
                 )
                 raise
-            pieces, ids = render_context(context_data)
+            pieces, ids = render_context(
+                contributing_context_data
+                if contributing_context_data is not None
+                else context_data
+            )
+            effective_attribution_mode = (
+                attribution_mode
+                if contributing_context_data is not None and attribution_mode
+                else "all"
+            )
             sidecar_record = {
                 "id": question["id"],
                 "mode": args.mode,
@@ -143,6 +186,7 @@ async def main_async(args):
                 "context_pieces": len(pieces),
                 "context_chars": sum(len(p) for p in pieces),
                 "context_ids": ids,
+                "attribution_mode": effective_attribution_mode,
             }
             async with write_lock:
                 sidecar.write(json.dumps(sidecar_record) + "\n")
@@ -157,6 +201,7 @@ async def main_async(args):
                 "question_type": question.get("question_type"),
                 "generated_answer": response_text(response),
                 "ground_truth": question.get("answer"),
+                "attribution_mode": effective_attribution_mode,
             }
 
     pending = [q for q in questions if q["id"] not in done]

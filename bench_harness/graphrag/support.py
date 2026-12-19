@@ -1,13 +1,13 @@
 """Shared helpers for Bench harness stages and jobs."""
 
 
-def load_profile(path):
+def load_profile(path, runtime=None):
     """Load a profile YAML file."""
     import yaml
 
     from bench_harness.common.runtime import load_runtime, substitute
 
-    return substitute(yaml.safe_load(path.read_text()), load_runtime())
+    return substitute(yaml.safe_load(path.read_text()), runtime or load_runtime())
 
 
 def is_extracted(index_dir):

@@ -139,6 +139,7 @@ def test_check_runtime_real_paths_pass(tmp_path):
 def test_check_runtime_missing_paths_fail(tmp_path):
     """Missing directories and interpreters fail with their values."""
     runtime = RuntimeConfig(
+        bind_host="127.0.0.1",
         bench_work=str(tmp_path / "gone"),
         work="",
         bench_root=str(tmp_path / "also-gone"),
@@ -158,7 +159,14 @@ def test_check_runtime_non_executable_python_fails(tmp_path):
     """An interpreter file without the executable bit fails."""
     fake = tmp_path / "python"
     fake.write_text("")
-    runtime = RuntimeConfig(python=str(fake), bench_python=str(fake))
+    runtime = RuntimeConfig(
+        bind_host="127.0.0.1",
+        bench_work=str(tmp_path / "bench_work"),
+        work=str(tmp_path / "work"),
+        bench_root=str(tmp_path / "bench_root"),
+        python=str(fake),
+        bench_python=str(fake),
+    )
     checks = {c.name: c for c in check_runtime(runtime)}
     assert checks["runtime:python"].ok is False
 
@@ -358,7 +366,18 @@ def test_main_returns_zero_and_prints_passes(tmp_path, capsys):
 def test_main_returns_one_on_failure(tmp_path, capsys):
     """The CLI exits 1 and prints FAIL lines when a check fails."""
     runtime_path = tmp_path / "runtime.yaml"
-    runtime_path.write_text("bench_work: /nonexistent-bench-work\n")
+    runtime_path.write_text(
+        yaml.safe_dump(
+            {
+                "bind_host": "127.0.0.1",
+                "bench_work": "/nonexistent-bench-work",
+                "work": str(tmp_path / "work"),
+                "bench_root": str(tmp_path / "bench_root"),
+                "python": sys.executable,
+                "bench_python": sys.executable,
+            }
+        )
+    )
     exit_code = main(
         ["--profile", str(tmp_path / "absent.yaml"), "--runtime", str(runtime_path)]
     )

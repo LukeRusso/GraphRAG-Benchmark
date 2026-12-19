@@ -17,17 +17,17 @@ YAML selected by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
 4. `deploy/bench.sh preflight` — must exit 0 (warnings allowed). Fix every
    FAIL before continuing.
 5. Desktop/VM only: `deploy/bench.sh install-units` (watchdog timer).
-6. `deploy/bench.sh smoke` — one corpus end-to-end (extract → arm → run →
-   score) against an **empty queue** with the worker running. Do not bulk
-   enqueue until smoke passes.
+6. `deploy/bench.sh smoke` — one corpus end-to-end (extract_graph →
+   build_communities → query → score) against an **empty queue** with the
+   worker running. Do not bulk enqueue until smoke passes.
 
 ## Steady state
 
 - Start/confirm servers via the watchdog pass or let `bench.sh enqueue` +
   worker ensure handle it; the worker ensures its profile's server per job.
 - Enqueue a baseline: `bench.sh enqueue --profile qwen34b` (all corpora;
-  `--only Novel-4128` for one). Priorities: extract 100, arm 50, run 40,
-  score 30.
+  `--only Novel-4128` for one). Priorities: extract_graph 100,
+  build_communities 50, query 40, score 30.
 - Monitor: `bench.sh status`, `work/logs/worker.log`, `work/logs/watchdog.log`
   (30-min `ok` cadence), vLLM `/metrics` (`num_requests_running/waiting`).
 - Arm (Leiden) variants: `leiden-20cf77d9` on frozen
@@ -51,7 +51,7 @@ YAML selected by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
 
 1. `work/queue/failed/` — job id, attempts, `last_error`.
 2. `work/logs/job-<id>.log` — subprocess stdout (guard/sweep messages here).
-3. `work/logs/run-<corpus>-<mode>.log` / `work/logs/arm-<corpus>-*.log` — runner output.
+3. `work/logs/query-<corpus>-<mode>.log` / `work/logs/build_communities-<corpus>-*.log` — runner output.
 4. `work/indexes/<corpus>/<variant>/logs/indexing-engine.log` — GraphRAG internals.
 5. `work/logs/watchdog.log` + `work/logs/vllm34.log` / `llama35.log` — server health.
 6. Repairs: `bench.sh queue retry <id>` (failed/done → pending, attempts reset);

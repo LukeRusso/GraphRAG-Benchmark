@@ -1,28 +1,34 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Single entry point for Bench harness operations on any platform.
-# Heavy logic lives in bench_harness Python modules; this script resolves the
-# runtime config and dispatches. See deploy/RUNBOOK.md for the full SOP.
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
-[ -z "${BENCH_RUNTIME:-}" ] && [ -f "$SCRIPT_DIR/runtime.yaml" ] && export BENCH_RUNTIME="$SCRIPT_DIR/runtime.yaml"
-RUNTIME_FILE="${BENCH_RUNTIME:-$SCRIPT_DIR/runtime.yaml}"
+export BENCH_RUNTIME="${BENCH_RUNTIME:-$SCRIPT_DIR/runtime.yaml}"
+RUNTIME_FILE="$BENCH_RUNTIME"
+
+if [ ! -f "$RUNTIME_FILE" ]; then
+  echo "error: runtime config not found: $RUNTIME_FILE" >&2
+  echo "copy deploy/runtime.yaml.example to deploy/runtime.yaml or set BENCH_RUNTIME" >&2
+  exit 2
+fi
 
 read_key() {
-  local key="$1" fallback="$2" value=""
-  if [ -f "$RUNTIME_FILE" ]; then
-    value="$(grep -E "^${key}:" "$RUNTIME_FILE" | head -1 | sed -E 's/^[^:]+:[[:space:]]*"?([^"]*)"?/\1/' || true)"
+  local key="$1" value=""
+  value="$(grep -E "^${key}:" "$RUNTIME_FILE" | head -1 | sed -E 's/^[^:]+:[[:space:]]*"?([^"]*)"?/\1/' || true)"
+  if [ -z "$value" ]; then
+    echo "error: missing key '$key' in $RUNTIME_FILE" >&2
+    exit 2
   fi
-  printf '%s' "${value:-$fallback}"
+  printf '%s' "$value"
 }
 
-WORK="$(read_key work "/home/lru/bench-work/work")"
-BENCH_ROOT="$(read_key bench_root "$REPO_ROOT")"
-PY="$(read_key python "python3")"
-BENCH_PY="$(read_key bench_python "$PY")"
+BIND_HOST="$(read_key bind_host)"
+BENCH_WORK="$(read_key bench_work)"
+WORK="$(read_key work)"
+BENCH_ROOT="$(read_key bench_root)"
+PY="$(read_key python)"
+BENCH_PY="$(read_key bench_python)"
 PROFILE="${BENCH_PROFILE:-$REPO_ROOT/bench_harness/graphrag/profiles/qwen34b.yaml}"
 
 usage() {
@@ -34,22 +40,22 @@ Usage: bench.sh <command> [args]
   preflight [--profile NAME]... [--require-server]
       Verify runtime, venvs, models, datasets, GPU, disk, settings. Exit 1 on FAIL.
   enqueue [--profile=PATH] [--arm=leiden] [--only=CORPUS] [--judge-label=L] [--dry-run]
-      Queue extract/arm/run/score DAG (priorities 100/50/40/40/30/30,
+      Queue extract_graph/build_communities/query/score DAG (priorities 100/50/40/40/30/30,
       judge taken from the profile's reader role).
   queue list | cancel <job-id> | retry <job-id>
       Queue operations.
   status
       Queue states, watchdog tail, GPU summary.
   smoke [--corpus=Novel-4128] [--timeout-minutes=N]
-      One-corpus end-to-end smoke (extract/arm/run/score). Needs a running
+      One-corpus end-to-end smoke (extract_graph/build_communities/query/score). Needs a running
       worker and an empty queue.
   watchdog
       Run one watchdog pass (ensure server + worker).
   install-units
       Install systemd watchdog timer (setup.sh --install-units).
 
-Runtime selection: $BENCH_RUNTIME or deploy/runtime.yaml if present, else
-desktop defaults. See deploy/runtime.yaml.example and deploy/RUNBOOK.md.
+Runtime selection: $BENCH_RUNTIME or deploy/runtime.yaml (required).
+See deploy/runtime.yaml.example and deploy/RUNBOOK.md.
 EOF
 }
 
@@ -64,10 +70,10 @@ cmd_enqueue() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run) dry=1; shift ;;
-      --profile=*) PROFILE="${1#--profile=}"; shift ;;
-      --arm=*) arm="${1#--arm=}"; shift ;;
-      --only=*) only="${1#--only=}"; shift ;;
-      --judge-label=*) judge_label="${1#--judge-label=}"; shift ;;
+      --profile=*) PROFILE="${1#--profile=}" ; shift ;;
+      --arm=*) arm="${1#--arm=}" ; shift ;;
+      --only=*) only="${1#--only=}" ; shift ;;
+      --judge-label=*) judge_label="${1#--judge-label=}" ; shift ;;
       --profile | --arm | --only | --judge-label)
         [ $# -ge 2 ] || { echo "enqueue: $1 needs a value" >&2; return 2; }
         case "$1" in
@@ -105,10 +111,10 @@ print(' '.join(c['corpus_name'] for c in json.loads(Path('$WORK/manifests/corpus
   }
   local c
   for c in $corpora; do
-    run_cmd orch --profile "$PROFILE" enqueue extract --only "$c" --priority 100
-    run_cmd orch --profile "$PROFILE" enqueue arm --arm "$arm" --only "$c" --priority 50
-    run_cmd orch --profile "$PROFILE" enqueue run --mode local --arm "$arm" --only "$c" --priority 40
-    run_cmd orch --profile "$PROFILE" enqueue run --mode global --arm "$arm" --only "$c" --priority 40
+    run_cmd orch --profile "$PROFILE" enqueue extract_graph --only "$c" --priority 100
+    run_cmd orch --profile "$PROFILE" enqueue build_communities --arm "$arm" --only "$c" --priority 50
+    run_cmd orch --profile "$PROFILE" enqueue query --mode local --arm "$arm" --only "$c" --priority 40
+    run_cmd orch --profile "$PROFILE" enqueue query --mode global --arm "$arm" --only "$c" --priority 40
     run_cmd orch --profile "$PROFILE" enqueue score --mode local --arm "$arm" --only "$c" --priority 30 \
       --judge-label "$judge_label" --judge-mode API --judge-model "$judge_model" \
       --base-url "$judge_url" --timeout 300 --max-concurrent 16

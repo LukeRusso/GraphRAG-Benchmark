@@ -25,7 +25,7 @@ def test_frozen_extract_variant_falls_back_without_manifest(tmp_path, monkeypatc
     monkeypatch.setattr(
         variants,
         "extract_settings_for",
-        lambda profile, metrics_dir: (None, "extract-profile-99999999"),
+        lambda profile, metrics_dir, **kwargs: (None, "extract-profile-99999999"),
     )
     assert variants.frozen_extract_variant(tmp_path, {}) == "extract-profile-99999999"
 
@@ -44,21 +44,23 @@ def arm_args(tmp_path):
 
 def stub_arm(monkeypatch, stage_exit):
     """Stub run_build_communities dependencies so execute_stage returns stage_exit."""
-    monkeypatch.setattr(stages, "load_profile", lambda path: {"profile": "qwen34b"})
+    monkeypatch.setattr(
+        stages, "load_profile", lambda path, runtime=None: {"profile": "qwen34b"}
+    )
     monkeypatch.setattr(
         variants,
         "extract_settings_for",
-        lambda profile, metrics_dir: (None, "extract-frozen-12345678"),
+        lambda profile, metrics_dir, **kwargs: (None, "extract-frozen-12345678"),
     )
     monkeypatch.setattr(
         stages,
         "downstream_variant_for",
-        lambda profile, arm, variant: "leiden-deadbeef",
+        lambda profile, arm, variant, **kwargs: "leiden-deadbeef",
     )
     monkeypatch.setattr(
         stages,
         "downstream_settings_for",
-        lambda profile, arm, extract_dir, extract_variant, metrics_dir: (
+        lambda profile, arm, extract_dir, extract_variant, metrics_dir, **kwargs: (
             "settings: {}",
             "leiden-deadbeef",
         ),
@@ -67,12 +69,12 @@ def stub_arm(monkeypatch, stage_exit):
 
 
 def test_run_build_communities_exits_nonzero_on_stage_failure(tmp_path, monkeypatch):
-    """A failed stage makes run_build_communities exit 1 without writing arm-complete."""
+    """A failed stage makes run_build_communities exit 1 without writing build_communities-complete."""
     stub_arm(monkeypatch, 1)
     with pytest.raises(SystemExit) as raised:
         stages.run_build_communities(arm_args(tmp_path))
     assert raised.value.code == 1
-    assert not (tmp_path / "manifests/arm-complete.json").exists()
+    assert not (tmp_path / "manifests/build_communities-complete.json").exists()
 
 
 def run_args(tmp_path):
@@ -100,9 +102,13 @@ def stub_run(monkeypatch, tmp_path, answers):
     index_dir.mkdir(parents=True)
     (index_dir / "community_reports.parquet").write_bytes(b"")
     monkeypatch.setattr(
-        stages, "load_profile", lambda path: {"profile": "x", "roles": {}}
+        stages, "load_profile", lambda path, runtime=None: {"profile": "x", "roles": {}}
     )
-    monkeypatch.setattr(stages, "variant_for", lambda profile, arm, work: "leiden-x")
+    monkeypatch.setattr(
+        stages,
+        "variant_for",
+        lambda profile, arm, corpus, work, runtime=None: "leiden-x",
+    )
     monkeypatch.setattr(stages, "questions_file", lambda bench_root, corpus: questions)
 
     def fake_run(cmd, **kwargs):
@@ -128,7 +134,7 @@ def test_run_queries_incomplete_results_retry(tmp_path, monkeypatch):
     assert raised.value.code == 1
     assert not (tmp_path / "results/global/Novel-X.json").exists()
     assert not sidecar.exists()
-    assert not (tmp_path / "manifests/run-complete-global.json").exists()
+    assert not (tmp_path / "manifests/query-complete-global.json").exists()
 
 
 def test_run_queries_complete_results_pass(tmp_path, monkeypatch):
@@ -137,7 +143,7 @@ def test_run_queries_complete_results_pass(tmp_path, monkeypatch):
     stages.run_queries(run_args(tmp_path))
     results = json.loads((tmp_path / "results/global/Novel-X.json").read_text())
     assert len(results) == 3
-    assert (tmp_path / "manifests/run-complete-global.json").exists()
+    assert (tmp_path / "manifests/query-complete-global.json").exists()
 
 
 def test_run_queries_sweeps_inconsistent_sidecar(tmp_path, monkeypatch):
@@ -168,10 +174,12 @@ def test_run_queries_keeps_consistent_sidecar(tmp_path, monkeypatch):
 
 
 def test_run_build_communities_success_writes_complete(tmp_path, monkeypatch):
-    """A successful stage lets run_build_communities finish and write arm-complete."""
+    """A successful stage lets run_build_communities finish and write build_communities-complete."""
     stub_arm(monkeypatch, 0)
     stages.run_build_communities(arm_args(tmp_path))
-    complete = json.loads((tmp_path / "manifests/arm-complete.json").read_text())
+    complete = json.loads(
+        (tmp_path / "manifests/build_communities-complete.json").read_text()
+    )
     assert complete == {"variant": "leiden-deadbeef", "arm": "leiden"}
 
 

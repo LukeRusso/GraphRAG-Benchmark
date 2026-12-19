@@ -10,10 +10,6 @@ import os
 
 from bench_harness.common.runtime import load_runtime, substitute
 
-_RUNTIME = load_runtime()
-WORK = _RUNTIME.bench_work
-BENCH_ROOT = _RUNTIME.bench_root
-PY = _RUNTIME.python
 SERVER_SESSIONS = (
     "vllm",
     "vllm34",
@@ -22,22 +18,46 @@ SERVER_SESSIONS = (
     "llamasrv-gemma",
     "llamasrv",
 )
-LEGACY_VLLM_COMMAND = (
-    f"{WORK}/vllm-venv/bin/vllm serve Qwen/Qwen2.5-7B-Instruct-AWQ "
-    f"--host {_RUNTIME.bind_host} --port 8000 --max-model-len 16384 "
-    f"--gpu-memory-utilization 0.92 --max-num-seqs 16 --enable-prefix-caching "
-    f">> {WORK}/logs/vllm.log 2>&1"
-)
-LEGACY_VLLM_HEALTH = f"http://{_RUNTIME.bind_host}:8000/v1/models"
 BOOT_GRACE_POLLS = 24
 SIDECAR_STALE_S = 3600
+
+
+def _runtime():
+    """Return the configured runtime, or None when no config is available."""
+    try:
+        return load_runtime()
+    except FileNotFoundError:
+        return None
+
+
+def _require_runtime():
+    """Return the configured runtime, raising when no config is available."""
+    runtime = _runtime()
+    if runtime is None:
+        raise FileNotFoundError(
+            "runtime config not found; set BENCH_RUNTIME or copy "
+            "deploy/runtime.yaml.example to deploy/runtime.yaml"
+        )
+    return runtime
+
+
+def _legacy_vllm(runtime):
+    """Return (command, health_url) for the legacy vLLM session."""
+    command = (
+        f"{runtime.bench_work}/vllm-venv/bin/vllm serve Qwen/Qwen2.5-7B-Instruct-AWQ "
+        f"--host {runtime.bind_host} --port 8000 --max-model-len 16384 "
+        f"--gpu-memory-utilization 0.92 --max-num-seqs 16 --enable-prefix-caching "
+        f">> {runtime.bench_work}/logs/vllm.log 2>&1"
+    )
+    return command, f"http://{runtime.bind_host}:8000/v1/models"
 
 
 def log(message):
     """Append a timestamped line to the watchdog log."""
     import datetime
 
-    path = f"{WORK}/work/logs/watchdog.log"
+    runtime = _require_runtime()
+    path = f"{runtime.bench_work}/work/logs/watchdog.log"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a") as handle:
         handle.write(f"{datetime.datetime.now().astimezone().isoformat()} {message}\n")
@@ -59,8 +79,10 @@ def tmux_start(session, command):
     """Start a detached tmux session running a shell command."""
     import subprocess
 
+    runtime = _require_runtime()
     subprocess.run(
-        ["tmux", "new-session", "-d", "-s", session, "-c", WORK, command], check=True
+        ["tmux", "new-session", "-d", "-s", session, "-c", runtime.bench_work, command],
+        check=True,
     )
 
 
@@ -89,7 +111,11 @@ def desired_server(profile):
         return serve["session"], serve["command"], serve["health_url"]
     roles = (profile.get("roles") or {}).values()
     if any(role.get("provider") == "hosted_vllm" for role in roles):
-        return "vllm", LEGACY_VLLM_COMMAND, LEGACY_VLLM_HEALTH
+        runtime = _runtime()
+        if runtime is None:
+            return None
+        command, health_url = _legacy_vllm(runtime)
+        return "vllm", command, health_url
     return None
 
 
@@ -156,6 +182,12 @@ def active_profile_path(work):
 
     from bench_harness.common import queue as job_queue
 
+    runtime = _runtime()
+    bench_root = (
+        runtime.bench_root
+        if runtime is not None
+        else str(Path(__file__).resolve().parents[2])
+    )
     grouped = job_queue.list_jobs(work)
     job = None
     if grouped["running"]:
@@ -164,7 +196,7 @@ def active_profile_path(work):
         ready = job_queue.ready_jobs(work)
         job = ready[0] if ready else None
     name = job["profile"] if job else "vllm"
-    return Path(BENCH_ROOT) / "bench_harness/graphrag/profiles" / f"{name}.yaml"
+    return Path(bench_root) / "bench_harness/graphrag/profiles" / f"{name}.yaml"
 
 
 def load_profile(path):
@@ -172,20 +204,21 @@ def load_profile(path):
     import yaml
 
     with open(path) as handle:
-        return substitute(yaml.safe_load(handle), _RUNTIME)
+        return substitute(yaml.safe_load(handle), _require_runtime())
 
 
 def ensure_worker(profile_path):
     """Relaunch the queue worker tmux session when it is missing."""
     if tmux_has("bench-worker"):
         return
+    runtime = _require_runtime()
     log("bench-worker missing, relaunching")
     tmux_start(
         "bench-worker",
-        f"cd {BENCH_ROOT} && GRAPHRAG_API_KEY=localdummy {PY} "
+        f"cd {runtime.bench_root} && GRAPHRAG_API_KEY=localdummy {runtime.python} "
         f"-m bench_harness.graphrag.orchestrate "
         f"--profile {profile_path} worker "
-        f">> {WORK}/work/logs/worker.log 2>&1",
+        f">> {runtime.bench_work}/work/logs/worker.log 2>&1",
     )
 
 
@@ -209,7 +242,7 @@ def stale_sidecars(work, now_ts=None):
     now = time.time() if now_ts is None else now_ts
     stale = []
     for job in job_queue.list_jobs(Path(work))["running"]:
-        if job.get("kind") != "run":
+        if job.get("kind") != "query":
             continue
         mode = job.get("params", {}).get("mode", "local")
         sidecar = Path(work) / "results" / mode / f"{job['corpus']}.sidecar.jsonl"
@@ -251,9 +284,10 @@ def kill_stale_runners(work):
 
 def main():
     """Run one watchdog pass."""
-    os.makedirs(f"{WORK}/work/logs", exist_ok=True)
-    kill_stale_runners(f"{WORK}/work")
-    profile_path = active_profile_path(f"{WORK}/work")
+    runtime = _require_runtime()
+    os.makedirs(f"{runtime.bench_work}/work/logs", exist_ok=True)
+    kill_stale_runners(f"{runtime.bench_work}/work")
+    profile_path = active_profile_path(f"{runtime.bench_work}/work")
     ensure_server_for_profile(load_profile(profile_path))
     ensure_worker(profile_path)
     log("ok")

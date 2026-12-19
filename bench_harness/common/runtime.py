@@ -7,27 +7,41 @@ from dataclasses import dataclass, fields
 class RuntimeConfig:
     """Deployment paths and bind address for one machine."""
 
-    bind_host: str = "100.111.32.94"
-    bench_work: str = "/home/lru/bench-work"
-    work: str = "/home/lru/bench-work/work"
-    bench_root: str = "/home/lru/bench-work/third_party/GraphRAG-Benchmark"
-    python: str = "/home/lru/graphrag/.venv/bin/python"
-    bench_python: str = "/home/lru/bench-work/bench-venv/bin/python"
+    bind_host: str
+    bench_work: str
+    work: str
+    bench_root: str
+    python: str
+    bench_python: str
 
 
 def load_runtime(path=None):
-    """Load runtime config from YAML, falling back to desktop defaults."""
+    """Load runtime config from an explicit path, BENCH_RUNTIME, or deploy/runtime.yaml."""
     import os
     from pathlib import Path
 
     import yaml
 
-    source = path or os.environ.get("BENCH_RUNTIME")
-    if not source:
-        return RuntimeConfig()
-    values = yaml.safe_load(Path(source).read_text()) or {}
-    known = {f.name for f in fields(RuntimeConfig)}
-    return RuntimeConfig(**{k: v for k, v in values.items() if k in known})
+    if path:
+        source = Path(path)
+    elif os.environ.get("BENCH_RUNTIME"):
+        source = Path(os.environ["BENCH_RUNTIME"])
+    else:
+        source = Path(__file__).resolve().parents[2] / "deploy" / "runtime.yaml"
+    if not source.is_file():
+        raise FileNotFoundError(
+            f"runtime config not found: {source}; set BENCH_RUNTIME or copy "
+            "deploy/runtime.yaml.example to deploy/runtime.yaml"
+        )
+    values = yaml.safe_load(source.read_text()) or {}
+    if not isinstance(values, dict):
+        raise TypeError(f"runtime config {source} must be a mapping")
+    missing = [f.name for f in fields(RuntimeConfig) if values.get(f.name) is None]
+    if missing:
+        raise ValueError(
+            f"runtime config {source} missing required key(s): {', '.join(missing)}"
+        )
+    return RuntimeConfig(**{f.name: values[f.name] for f in fields(RuntimeConfig)})
 
 
 def substitute(value, runtime):

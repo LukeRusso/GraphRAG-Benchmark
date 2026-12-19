@@ -20,9 +20,9 @@ def test_stale_sidecars_old_mtime(tmp_path):
     write_job(
         tmp_path,
         "running",
-        "run-Novel-X-global",
+        "query-Novel-X-global",
         "qwen34b",
-        kind="run",
+        kind="query",
         params={"mode": "global"},
     )
     sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
@@ -43,9 +43,9 @@ def test_stale_sidecars_missing_sidecar_old_start(tmp_path):
     write_job(
         tmp_path,
         "running",
-        "run-Novel-X-local",
+        "query-Novel-X-local",
         "qwen34b",
-        kind="run",
+        kind="query",
         params={"mode": "local"},
         started_at=started,
     )
@@ -69,8 +69,23 @@ def test_desired_server_from_serve_block():
     )
 
 
-def test_desired_server_legacy_vllm_fallback():
+def fake_runtime():
+    """Return a complete runtime with deterministic fake values."""
+    from bench_harness.common.runtime import RuntimeConfig
+
+    return RuntimeConfig(
+        bind_host="192.0.2.10",
+        bench_work="/bench-work",
+        work="/bench-work/work",
+        bench_root="/bench-root",
+        python="/bench-work/python",
+        bench_python="/bench-work/bench-python",
+    )
+
+
+def test_desired_server_legacy_vllm_fallback(monkeypatch):
     """A hosted_vllm role without a serve block falls back to the legacy vLLM."""
+    monkeypatch.setattr(watchdog, "_runtime", fake_runtime)
     profile = {
         "roles": {
             "extraction": {"provider": "hosted_vllm", "base_url": "http://h:8000/v1"}
@@ -79,7 +94,7 @@ def test_desired_server_legacy_vllm_fallback():
     session, command, health_url = desired_server(profile)
     assert session == "vllm"
     assert "vllm serve" in command
-    assert health_url == "http://100.111.32.94:8000/v1/models"
+    assert health_url == "http://192.0.2.10:8000/v1/models"
 
 
 def test_desired_server_none_without_serve_or_vllm():
@@ -97,19 +112,20 @@ def write_job(work, state, job_id, profile_name, **extra):
     job = {
         "id": job_id,
         "profile": profile_name,
-        "kind": "extract",
+        "kind": "extract_graph",
         "corpus": "Novel-X",
     }
     job.update(extra)
     (directory / f"{job_id}.json").write_text(json.dumps(job))
 
 
-def test_active_profile_prefers_running(tmp_path):
+def test_active_profile_prefers_running(tmp_path, monkeypatch):
     """The running job's profile wins over a pending job's profile."""
+    monkeypatch.setattr(watchdog, "_runtime", fake_runtime)
     write_job(
         tmp_path,
         "pending",
-        "extract-A",
+        "extract_graph-A",
         "qwen35llama",
         priority=100,
         created="2026-01-01",
@@ -117,7 +133,7 @@ def test_active_profile_prefers_running(tmp_path):
     write_job(
         tmp_path,
         "running",
-        "arm-B",
+        "build_communities-B",
         "qwen34b",
         priority=50,
         created="2026-01-01",
@@ -127,12 +143,13 @@ def test_active_profile_prefers_running(tmp_path):
     assert str(path).endswith("profiles/qwen34b.yaml")
 
 
-def test_active_profile_falls_back_to_ready(tmp_path):
+def test_active_profile_falls_back_to_ready(tmp_path, monkeypatch):
     """With nothing running, the next ready job's profile wins."""
+    monkeypatch.setattr(watchdog, "_runtime", fake_runtime)
     write_job(
         tmp_path,
         "pending",
-        "extract-A",
+        "extract_graph-A",
         "qwen35llama",
         priority=100,
         created="2026-01-01",

@@ -140,16 +140,19 @@ def check_env(profile, env=None):
     return [_check(f"env:{n}", env.get(n), n) for n in sorted(names)]
 
 
-def check_settings(profile):
+def check_settings(profile, runtime=None):
     """Check a profile translates to settings and a downstream variant."""
+    from bench_harness.common.runtime import load_runtime
     from bench_harness.graphrag.variants import downstream_variant_for, settings_for
 
-    dv = downstream_variant_for
+    runtime = load_runtime() if runtime is None else runtime
     index_settings_check = _attempt(
-        "settings:index_settings", lambda: settings_for(profile, "metrics")[1]
+        "settings:index_settings",
+        lambda: settings_for(profile, "metrics", runtime=runtime)[1],
     )
     variant = _attempt(
-        "settings:downstream_variant", lambda: dv(profile, "leiden", "x")
+        "settings:downstream_variant",
+        lambda: downstream_variant_for(profile, "leiden", "x", runtime=runtime),
     )
     return [index_settings_check, variant]
 
@@ -235,7 +238,7 @@ def run_preflight(
     checks.extend(check_profile_structure(profile))
     if isinstance(profile, dict):
         checks.extend(check_env(profile, env))
-        checks.extend(check_settings(profile))
+        checks.extend(check_settings(profile, runtime))
         checks.extend(check_server(profile, require_server, healthy_fn))
         checks.extend(check_machine(runtime, profile))
     return PreflightReport(checks)

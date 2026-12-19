@@ -3,11 +3,11 @@
 Storage layout under the work directory:
 
     inputs/<corpus>.txt
-    manifests/{corpus,questions}.json, build-<corpus>-<variant>.json, usage-*.json, index/run-complete markers
-    indexes/<corpus>/<variant>/{settings.yaml,input/,output/,cache/,metrics/,logs/}
+    manifests/{corpus,questions}.json, build_index-<corpus>-<variant>.json, usage-*.json, build_index/query-complete markers
+    indexes/<corpus>/<variant>/{settings.yaml,provenance.json,input/,output/,cache/,metrics/,logs/}
     results/<mode>/<corpus>.json + <corpus>.sidecar.jsonl
     scores/<judge>/<mode>/<corpus>/{generation,retrieval,summary,provenance,truncations}.json
-    logs/{index,run,score}-<corpus>*.log
+    logs/{build_index,query,score}-<corpus>*.log
 """
 
 from bench_harness.graphrag.enqueue import cmd_enqueue, cmd_queue
@@ -31,6 +31,7 @@ def build_parser():
 
     runtime = load_runtime()
     parser = argparse.ArgumentParser(prog="orchestrate")
+    parser.set_defaults(runtime=runtime)
     parser.add_argument("--work", type=Path, default=Path(runtime.work))
     parser.add_argument("--bench-root", type=Path, default=Path(runtime.bench_root))
     parser.add_argument("--python", default=runtime.python)
@@ -40,12 +41,12 @@ def build_parser():
     parser.add_argument("--sync-to", default=None)
     parser.add_argument("--dry-run", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("index").add_argument("--only", default=None)
-    sub.add_parser("extract").add_argument("--only", default=None)
-    arm_p = sub.add_parser("arm")
+    sub.add_parser("build_index").add_argument("--only", default=None)
+    sub.add_parser("extract_graph").add_argument("--only", default=None)
+    arm_p = sub.add_parser("build_communities")
     arm_p.add_argument("--only", default=None)
     arm_p.add_argument("--arm", default="leiden")
-    run_p = sub.add_parser("run")
+    run_p = sub.add_parser("query")
     run_p.add_argument("--mode", choices=["local", "global", "basic"], default="local")
     run_p.add_argument("--concurrency", type=int, default=16)
     run_p.add_argument("--only", default=None)
@@ -65,7 +66,15 @@ def build_parser():
     score_p.add_argument("--only", default=None)
     enqueue_p = sub.add_parser("enqueue")
     enqueue_p.add_argument(
-        "enqueue_kind", choices=["pipeline", "index", "extract", "arm", "run", "score"]
+        "enqueue_kind",
+        choices=[
+            "pipeline",
+            "build_index",
+            "extract_graph",
+            "build_communities",
+            "query",
+            "score",
+        ],
     )
     enqueue_p.add_argument("--only", default=None)
     enqueue_p.add_argument("--arm", default=None)
@@ -95,10 +104,10 @@ def main(argv=None):
     """Dispatch an orchestrate subcommand."""
     args = build_parser().parse_args(argv)
     handler = {
-        "index": run_build_index,
-        "extract": run_extract_graph,
-        "arm": run_build_communities,
-        "run": run_queries,
+        "build_index": run_build_index,
+        "extract_graph": run_extract_graph,
+        "build_communities": run_build_communities,
+        "query": run_queries,
         "score": run_score,
         "status": cmd_status,
         "enqueue": cmd_enqueue,

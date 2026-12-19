@@ -16,8 +16,8 @@ def make_job(
 
     mode = (params or {}).get("mode", "")
     arm = (params or {}).get("arm", "")
-    suffix = f"-{mode}" if kind in ("run", "score") and mode else ""
-    if kind in ("run", "score") and arm:
+    suffix = f"-{mode}" if kind in ("query", "score") and mode else ""
+    if kind in ("query", "score") and arm:
         suffix = f"-{arm}{suffix}"
     if kind == "score":
         suffix += f"-{(params or {}).get('judge_label', 'vllm-awq7b')}"
@@ -38,19 +38,30 @@ def make_job(
 
 def pipeline_jobs(args, corpora):
     """Build the full index/run/score DAG for the given corpora."""
-    profile = load_profile(args.profile)
-    _, variant = settings_for(profile, "metrics")
+    from bench_harness.common.runtime import load_runtime
+
+    runtime = getattr(args, "runtime", None) or load_runtime()
+    profile = load_profile(args.profile, runtime)
+    _, variant = settings_for(profile, "metrics", runtime=runtime)
     jobs = []
     for corpus in corpora:
         if getattr(args, "arm", None):
-            extract_variant = frozen_extract_variant(args.work, profile)
+            extract_variant = frozen_extract_variant(
+                args.work, profile, runtime=runtime
+            )
             extract_job = make_job(
-                "extract", corpus, profile["profile"], extract_variant, priority=100
+                "extract_graph",
+                corpus,
+                profile["profile"],
+                extract_variant,
+                priority=100,
             )
             jobs.append(extract_job)
-            arm_variant = downstream_variant_for(profile, args.arm, extract_variant)
+            arm_variant = downstream_variant_for(
+                profile, args.arm, extract_variant, runtime=runtime
+            )
             arm_job = make_job(
-                "arm",
+                "build_communities",
                 corpus,
                 profile["profile"],
                 arm_variant,
@@ -64,7 +75,7 @@ def pipeline_jobs(args, corpora):
                 ("global", 210, 310),
             ):
                 run_job = make_job(
-                    "run",
+                    "query",
                     corpus,
                     profile["profile"],
                     arm_variant,
@@ -98,14 +109,16 @@ def pipeline_jobs(args, corpora):
                     )
                 )
             continue
-        index_job = make_job("index", corpus, profile["profile"], variant, priority=100)
+        index_job = make_job(
+            "build_index", corpus, profile["profile"], variant, priority=100
+        )
         jobs.append(index_job)
         for mode, run_priority, score_priority in (
             ("local", 200, 300),
             ("global", 210, 310),
         ):
             run_job = make_job(
-                "run",
+                "query",
                 corpus,
                 profile["profile"],
                 variant,
@@ -146,21 +159,26 @@ def cmd_enqueue(args):
     else:
         if not args.only:
             raise SystemExit("--only corpus is required for single-job enqueue")
-        profile = load_profile(args.profile)
+        from bench_harness.common.runtime import load_runtime
+
+        runtime = getattr(args, "runtime", None) or load_runtime()
+        profile = load_profile(args.profile, runtime)
         arm = getattr(args, "arm", None)
-        _, variant = settings_for(profile, "metrics")
+        _, variant = settings_for(profile, "metrics", runtime=runtime)
         grouped = job_queue.list_jobs(args.work)
         existing = {job["id"] for jobs in grouped.values() for job in jobs}
-        index_id = make_job("index", args.only, profile["profile"], variant)["id"]
-        extract_variant = frozen_extract_variant(args.work, profile)
+        index_id = make_job("build_index", args.only, profile["profile"], variant)["id"]
+        extract_variant = frozen_extract_variant(args.work, profile, runtime=runtime)
         extract_id = make_job(
-            "extract", args.only, profile["profile"], extract_variant
+            "extract_graph", args.only, profile["profile"], extract_variant
         )["id"]
         arm_variant = (
-            downstream_variant_for(profile, arm, extract_variant) if arm else None
+            downstream_variant_for(profile, arm, extract_variant, runtime=runtime)
+            if arm
+            else None
         )
         arm_id = make_job(
-            "arm",
+            "build_communities",
             args.only,
             profile["profile"],
             arm_variant or variant,
@@ -170,39 +188,39 @@ def cmd_enqueue(args):
         if arm:
             run_params["arm"] = arm
         run_id = make_job(
-            "run",
+            "query",
             args.only,
             profile["profile"],
             arm_variant or variant,
             params=run_params,
         )["id"]
-        if args.enqueue_kind == "index":
+        if args.enqueue_kind == "build_index":
             jobs = [
                 make_job(
-                    "index",
+                    "build_index",
                     args.only,
                     profile["profile"],
                     variant,
                     priority=args.priority or 100,
                 )
             ]
-        elif args.enqueue_kind == "extract":
+        elif args.enqueue_kind == "extract_graph":
             jobs = [
                 make_job(
-                    "extract",
+                    "extract_graph",
                     args.only,
                     profile["profile"],
                     extract_variant,
                     priority=args.priority or 100,
                 )
             ]
-        elif args.enqueue_kind == "arm":
+        elif args.enqueue_kind == "build_communities":
             if not arm:
                 raise SystemExit("--arm is required for arm jobs")
             deps = [extract_id] if extract_id in existing else []
             jobs = [
                 make_job(
-                    "arm",
+                    "build_communities",
                     args.only,
                     profile["profile"],
                     arm_variant,
@@ -211,12 +229,12 @@ def cmd_enqueue(args):
                     params={"arm": arm, "extract_variant": extract_variant},
                 )
             ]
-        elif args.enqueue_kind == "run":
+        elif args.enqueue_kind == "query":
             dep_id = arm_id if arm else index_id
             deps = [dep_id] if dep_id in existing else []
             jobs = [
                 make_job(
-                    "run",
+                    "query",
                     args.only,
                     profile["profile"],
                     arm_variant or variant,

@@ -51,26 +51,26 @@ def execute_job(args, job):
     ]
     if args.sync_to:
         base += ["--sync-to", args.sync_to]
-    if job["kind"] == "index":
-        cmd = [*base, "index", "--only", job["corpus"]]
+    if job["kind"] == "build_index":
+        cmd = [*base, "build_index", "--only", job["corpus"]]
         timeout_s = 7200
-    elif job["kind"] == "extract":
-        cmd = [*base, "extract", "--only", job["corpus"]]
+    elif job["kind"] == "extract_graph":
+        cmd = [*base, "extract_graph", "--only", job["corpus"]]
         timeout_s = 7200
-    elif job["kind"] == "arm":
+    elif job["kind"] == "build_communities":
         cmd = [
             *base,
-            "arm",
+            "build_communities",
             "--only",
             job["corpus"],
             "--arm",
             params.get("arm", "leiden"),
         ]
         timeout_s = 7200
-    elif job["kind"] == "run":
+    elif job["kind"] == "query":
         cmd = [
             *base,
-            "run",
+            "query",
             "--mode",
             params.get("mode", "local"),
             "--only",
@@ -96,7 +96,10 @@ def execute_job(args, job):
             "--judge-model",
             params.get("judge_model", "Qwen/Qwen2.5-7B-Instruct-AWQ"),
             "--base-url",
-            params.get("base_url", f"http://{load_runtime().bind_host}:8000/v1"),
+            params.get(
+                "base_url",
+                f"http://{(getattr(args, 'runtime', None) or load_runtime()).bind_host}:8000/v1",
+            ),
             "--timeout",
             str(params.get("timeout", 300)),
             "--max-concurrent",

@@ -1,4 +1,4 @@
-"""End-to-end smoke: extract, arm, local run, and score one corpus via the queue."""
+"""End-to-end smoke: extract_graph, build_communities, query, and score one corpus via the queue."""
 
 
 def manifest_exit(path):
@@ -96,7 +96,7 @@ def verify_score(work, corpus=None, summary_path=None):
     return path.exists()
 
 
-def build_jobs(work, corpus, reader_profile, extract_profile):
+def build_jobs(work, corpus, reader_profile, extract_profile, runtime=None):
     """Build the extract, arm, run, and score jobs for the smoke pipeline."""
     from bench_harness.graphrag.enqueue import make_job
     from bench_harness.graphrag.variants import (
@@ -105,14 +105,22 @@ def build_jobs(work, corpus, reader_profile, extract_profile):
         frozen_extract_variant,
     )
 
-    _, extract_variant = extract_settings_for(extract_profile, "metrics")
-    extract_job = make_job(
-        "extract", corpus, extract_profile["profile"], extract_variant, priority=100
+    _, extract_variant = extract_settings_for(
+        extract_profile, "metrics", runtime=runtime
     )
-    frozen_variant = frozen_extract_variant(work, reader_profile)
-    arm_variant = downstream_variant_for(reader_profile, "leiden", frozen_variant)
+    extract_job = make_job(
+        "extract_graph",
+        corpus,
+        extract_profile["profile"],
+        extract_variant,
+        priority=100,
+    )
+    frozen_variant = frozen_extract_variant(work, reader_profile, runtime=runtime)
+    arm_variant = downstream_variant_for(
+        reader_profile, "leiden", frozen_variant, runtime=runtime
+    )
     arm_job = make_job(
-        "arm",
+        "build_communities",
         corpus,
         reader_profile["profile"],
         arm_variant,
@@ -121,7 +129,7 @@ def build_jobs(work, corpus, reader_profile, extract_profile):
         params={"arm": "leiden"},
     )
     run_job = make_job(
-        "run",
+        "query",
         corpus,
         reader_profile["profile"],
         arm_variant,
@@ -200,6 +208,7 @@ def build_parser():
 
     runtime = load_runtime()
     parser = argparse.ArgumentParser(prog="smoke")
+    parser.set_defaults(runtime=runtime)
     parser.add_argument("--work", type=Path, default=Path(runtime.work))
     parser.add_argument("--bench-root", type=Path, default=Path(runtime.bench_root))
     parser.add_argument("--python", default=runtime.python)
@@ -219,10 +228,11 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.extract_profile is None:
         args.extract_profile = args.profile.parent / "qwen35llama.yaml"
-    reader_profile = load_profile(args.profile)
-    extract_profile = load_profile(args.extract_profile)
+    runtime = getattr(args, "runtime", None)
+    reader_profile = load_profile(args.profile, runtime)
+    extract_profile = load_profile(args.extract_profile, runtime)
     jobs, extract_variant, arm_variant = build_jobs(
-        args.work, args.corpus, reader_profile, extract_profile
+        args.work, args.corpus, reader_profile, extract_profile, runtime=runtime
     )
     for job in jobs:
         enqueue_missing(args.work, job)

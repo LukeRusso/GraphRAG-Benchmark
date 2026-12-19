@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-shot setup for the GraphRAG-Bench harness on desktop, VM, or Spartan.
-# Creates the work tree, prepares corpus inputs from Datasets, and optionally
-# installs the systemd watchdog units. Model binaries and Python venvs are
-# prerequisites (see deploy/README.md); this script checks for them.
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 RUNTIME_FILE="${BENCH_RUNTIME:-$SCRIPT_DIR/runtime.yaml}"
@@ -31,18 +26,26 @@ run() {
 }
 
 read_key() {
-  local key="$1" fallback="$2" value=""
-  if [ -f "$RUNTIME_FILE" ]; then
-    value="$(grep -E "^${key}:" "$RUNTIME_FILE" | head -1 | sed -E 's/^[^:]+:[[:space:]]*"?([^"]*)"?/\1/' || true)"
+  local key="$1" value=""
+  value="$(grep -E "^${key}:" "$RUNTIME_FILE" | head -1 | sed -E 's/^[^:]+:[[:space:]]*"?([^"]*)"?/\1/' || true)"
+  if [ -z "$value" ]; then
+    echo "error: missing key '$key' in $RUNTIME_FILE" >&2
+    exit 2
   fi
-  printf '%s' "${value:-$fallback}"
+  printf '%s' "$value"
 }
 
-BIND_HOST="$(read_key bind_host "100.111.32.94")"
-BENCH_WORK="$(read_key bench_work "/home/lru/bench-work")"
-WORK="$(read_key work "/home/lru/bench-work/work")"
-BENCH_ROOT="$(read_key bench_root "$REPO_ROOT")"
-PYTHON_BIN="$(read_key python "python3")"
+if [ ! -f "$RUNTIME_FILE" ]; then
+  echo "error: runtime config not found: $RUNTIME_FILE" >&2
+  echo "copy deploy/runtime.yaml.example to deploy/runtime.yaml or set BENCH_RUNTIME" >&2
+  exit 2
+fi
+
+BIND_HOST="$(read_key bind_host)"
+BENCH_WORK="$(read_key bench_work)"
+WORK="$(read_key work)"
+BENCH_ROOT="$(read_key bench_root)"
+PYTHON_BIN="$(read_key python)"
 
 echo "runtime file: $RUNTIME_FILE"
 echo "bind_host=$BIND_HOST bench_work=$BENCH_WORK work=$WORK bench_root=$BENCH_ROOT python=$PYTHON_BIN"
@@ -50,11 +53,6 @@ echo "bind_host=$BIND_HOST bench_work=$BENCH_WORK work=$WORK bench_root=$BENCH_R
 command -v tmux >/dev/null || echo "warning: tmux not found (needed for in-session servers)"
 command -v systemctl >/dev/null || echo "warning: systemctl not found (watchdog units unavailable here)"
 command -v nvidia-smi >/dev/null || echo "warning: nvidia-smi not found (no GPU visible)"
-
-if [ ! -f "$RUNTIME_FILE" ] && [ "$RUNTIME_FILE" = "$SCRIPT_DIR/runtime.yaml" ]; then
-  run cp "$SCRIPT_DIR/runtime.yaml.example" "$RUNTIME_FILE"
-  echo "created $RUNTIME_FILE from example; edit paths, then export BENCH_RUNTIME=$RUNTIME_FILE"
-fi
 
 for dir in \
   "$WORK/queue/pending" "$WORK/queue/running" "$WORK/queue/done" \

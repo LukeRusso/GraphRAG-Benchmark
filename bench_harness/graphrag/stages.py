@@ -17,7 +17,18 @@ from bench_harness.graphrag.variants import (
     frozen_extract_variant,
     settings_for,
     variant_for,
+    write_provenance,
 )
+
+
+def _args_runtime(args):
+    """Return the runtime carried by args, loading the configured default."""
+    runtime = getattr(args, "runtime", None)
+    if runtime is not None:
+        return runtime
+    from bench_harness.common.runtime import load_runtime
+
+    return load_runtime()
 
 
 def _ensure_server(profile):
@@ -41,19 +52,20 @@ def run_build_index(args):
     from bench_harness.common.cache_audit import finish_reason_counts
     from bench_harness.common.served_metrics import backend_for, diff
 
-    profile = load_profile(args.profile)
+    runtime = _args_runtime(args)
+    profile = load_profile(args.profile, runtime)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     failed = False
     for corpus in corpora:
-        _, variant = settings_for(profile, "metrics")
+        _, variant = settings_for(profile, "metrics", runtime=runtime)
         index_dir = args.work / "indexes" / corpus / variant
-        manifest_path = args.work / "manifests" / f"build-{corpus}-{variant}.json"
+        manifest_path = args.work / "manifests" / f"build_index-{corpus}-{variant}.json"
         if manifest_path.exists() and is_indexed(index_dir):
             print(f"skip indexed {corpus} ({variant})")
             continue
-        settings_text, _ = settings_for(profile, index_dir / "metrics")
+        settings_text, _ = settings_for(profile, index_dir / "metrics", runtime=runtime)
         print(f"index {corpus} variant={variant} dry_run={args.dry_run}")
         if args.dry_run:
             continue
@@ -70,7 +82,15 @@ def run_build_index(args):
             index_dir / "input" / f"{corpus}.txt",
         )
         (index_dir / "settings.yaml").write_text(settings_text)
-        log_path = args.work / "logs" / f"index-{corpus}.log"
+        write_provenance(
+            index_dir,
+            profile,
+            None,
+            variant,
+            variant.rsplit("-", 1)[-1],
+            extract_variant=None,
+        )
+        log_path = args.work / "logs" / f"build_index-{corpus}.log"
         started = time.time()
         with log_path.open("w") as log:
             try:
@@ -132,7 +152,9 @@ def run_build_index(args):
     if failed:
         raise SystemExit(1)
     if not args.dry_run:
-        write_json(args.work / "manifests/index-complete.json", {"variant": variant})
+        write_json(
+            args.work / "manifests/build_index-complete.json", {"variant": variant}
+        )
 
 
 def execute_stage(
@@ -230,19 +252,24 @@ def run_extract_graph(args):
     """Build the frozen Stage-A graph for every corpus not already extracted."""
     import shutil
 
-    profile = load_profile(args.profile)
+    runtime = _args_runtime(args)
+    profile = load_profile(args.profile, runtime)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     variant = None
     failed = False
     for corpus in corpora:
-        _, variant = extract_settings_for(profile, "metrics")
+        _, variant = extract_settings_for(profile, "metrics", runtime=runtime)
         index_dir = args.work / "indexes" / corpus / variant
-        manifest_path = args.work / "manifests" / f"extract-{corpus}-{variant}.json"
+        manifest_path = (
+            args.work / "manifests" / f"extract_graph-{corpus}-{variant}.json"
+        )
         if manifest_path.exists() and is_extracted(index_dir):
             print(f"skip extracted {corpus} ({variant})")
             continue
-        settings_text, _ = extract_settings_for(profile, index_dir / "metrics")
+        settings_text, _ = extract_settings_for(
+            profile, index_dir / "metrics", runtime=runtime
+        )
         print(f"extract {corpus} variant={variant} dry_run={args.dry_run}")
         if args.dry_run:
             continue
@@ -252,6 +279,14 @@ def run_extract_graph(args):
             index_dir / "input" / f"{corpus}.txt",
         )
         (index_dir / "settings.yaml").write_text(settings_text)
+        write_provenance(
+            index_dir,
+            profile,
+            None,
+            variant,
+            variant.rsplit("-", 1)[-1],
+            extract_variant=None,
+        )
         if (
             execute_stage(
                 args,
@@ -260,9 +295,9 @@ def run_extract_graph(args):
                 variant,
                 index_dir,
                 manifest_path,
-                "extract",
+                "extract_graph",
                 "standard",
-                f"extract-{corpus}.log",
+                f"extract_graph-{corpus}.log",
             )
             != 0
         ):
@@ -275,28 +310,46 @@ def run_extract_graph(args):
 
 def run_build_communities(args):
     """Build one downstream arm from the frozen Stage-A graph per corpus."""
-    profile = load_profile(args.profile)
+    runtime = _args_runtime(args)
+    profile = load_profile(args.profile, runtime)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     variant = None
     failed = False
     for corpus in corpora:
-        extract_variant = frozen_extract_variant(args.work, profile)
+        extract_variant = frozen_extract_variant(args.work, profile, runtime=runtime)
         extract_dir = args.work / "indexes" / corpus / extract_variant / "output"
-        variant = downstream_variant_for(profile, args.arm, extract_variant)
+        variant = downstream_variant_for(
+            profile, args.arm, extract_variant, runtime=runtime
+        )
         index_dir = args.work / "indexes" / corpus / variant
-        manifest_path = args.work / "manifests" / f"arm-{corpus}-{variant}.json"
+        manifest_path = (
+            args.work / "manifests" / f"build_communities-{corpus}-{variant}.json"
+        )
         if manifest_path.exists() and is_indexed(index_dir):
             print(f"skip arm {args.arm} {corpus} ({variant})")
             continue
         settings_text, _ = downstream_settings_for(
-            profile, args.arm, extract_dir, extract_variant, index_dir / "metrics"
+            profile,
+            args.arm,
+            extract_dir,
+            extract_variant,
+            index_dir / "metrics",
+            runtime=runtime,
         )
         print(f"arm {args.arm} {corpus} variant={variant} dry_run={args.dry_run}")
         if args.dry_run:
             continue
         index_dir.mkdir(parents=True, exist_ok=True)
         (index_dir / "settings.yaml").write_text(settings_text)
+        write_provenance(
+            index_dir,
+            profile,
+            args.arm,
+            variant,
+            variant.rsplit("-", 1)[-1],
+            extract_variant=extract_variant,
+        )
         if (
             execute_stage(
                 args,
@@ -305,9 +358,9 @@ def run_build_communities(args):
                 variant,
                 index_dir,
                 manifest_path,
-                "arm",
+                "build_communities",
                 "graph",
-                f"arm-{corpus}-{args.arm}.log",
+                f"build_communities-{corpus}-{args.arm}.log",
                 extra={
                     "arm": args.arm,
                     "extract_variant": extract_variant,
@@ -321,7 +374,7 @@ def run_build_communities(args):
         raise SystemExit(1)
     if not args.dry_run and variant:
         write_json(
-            args.work / "manifests/arm-complete.json",
+            args.work / "manifests/build_communities-complete.json",
             {"variant": variant, "arm": args.arm},
         )
 
@@ -343,15 +396,23 @@ def run_queries(args):
 
     from bench_harness.common.served_metrics import backend_for, diff
 
-    profile = load_profile(args.profile)
-    variant = variant_for(profile, getattr(args, "arm", None), args.work)
+    runtime = _args_runtime(args)
+    profile = load_profile(args.profile, runtime)
+    arm = getattr(args, "arm", None)
     env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
     results_dir = args.work / "results" / args.mode
     results_dir.mkdir(parents=True, exist_ok=True)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     failed = False
+    variant = None
+    resolved_variant = None
     for corpus in corpora:
+        variant = variant_for(profile, arm, corpus, args.work, runtime)
+        if variant is None:
+            print(f"skip unindexed {corpus} ({variant})")
+            continue
+        resolved_variant = variant
         index_dir = args.work / "indexes" / corpus / variant
         if not is_indexed(index_dir):
             print(f"skip unindexed {corpus} ({variant})")
@@ -381,7 +442,7 @@ def run_queries(args):
         backend = backend_for(profile)
         before = backend.snapshot()
         started = time.time()
-        log_path = args.work / "logs" / f"run-{corpus}-{args.mode}.log"
+        log_path = args.work / "logs" / f"query-{corpus}-{args.mode}.log"
         with log_path.open("w") as log:
             try:
                 result = subprocess.run(
@@ -452,8 +513,8 @@ def run_queries(args):
         raise SystemExit(1)
     if not args.dry_run:
         write_json(
-            args.work / "manifests" / f"run-complete-{args.mode}.json",
-            {"mode": args.mode, "variant": variant},
+            args.work / "manifests" / f"query-complete-{args.mode}.json",
+            {"mode": args.mode, "variant": resolved_variant},
         )
 
 
@@ -462,12 +523,21 @@ def run_score(args):
     import os
     import subprocess
 
-    profile = load_profile(args.profile)
+    runtime = _args_runtime(args)
+    profile = load_profile(args.profile, runtime)
+    arm = getattr(args, "arm", None)
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "LLM_API_KEY": args.api_key}
     results_dir = args.work / "results" / args.mode
     for results in sorted(results_dir.glob("*.json")):
         corpus = results.stem
         if getattr(args, "only", None) and corpus != args.only:
+            continue
+        variant = variant_for(profile, arm, corpus, args.work, runtime)
+        if variant is None:
+            print(f"skip unindexed {corpus} ({variant})")
+            continue
+        if not is_indexed(args.work / "indexes" / corpus / variant):
+            print(f"skip unindexed {corpus} ({variant})")
             continue
         out_dir = args.work / "scores" / args.judge_label / args.mode / corpus
         if (out_dir / "summary.json").exists() and not args.force:
@@ -520,13 +590,23 @@ def run_score(args):
 def cmd_status(args):
     """Print the corpus x stage completion matrix."""
 
-    profile = load_profile(args.profile)
+    runtime = _args_runtime(args)
+    profile = load_profile(args.profile, runtime)
     arm = getattr(args, "arm", None)
-    variant = variant_for(profile, arm, args.work)
-    print(f"variant={variant} profile={args.profile} arm={arm or '-'}")
+    if arm:
+        extract_variant = frozen_extract_variant(args.work, profile, runtime=runtime)
+        header_variant = downstream_variant_for(
+            profile, arm, extract_variant, runtime=runtime
+        )
+    else:
+        header_variant = settings_for(profile, "metrics", runtime=runtime)[1]
+    print(f"variant={header_variant} profile={args.profile} arm={arm or '-'}")
     for corpus in corpus_names(args.work):
+        variant = variant_for(profile, arm, corpus, args.work, runtime)
         if arm:
-            extract_variant = frozen_extract_variant(args.work, profile)
+            extract_variant = frozen_extract_variant(
+                args.work, profile, runtime=runtime
+            )
             extracted = (
                 "extracted"
                 if is_extracted(args.work / "indexes" / corpus / extract_variant)
@@ -534,13 +614,18 @@ def cmd_status(args):
             )
             armed = (
                 "armed"
-                if is_indexed(args.work / "indexes" / corpus / variant)
+                if variant is not None
+                and is_indexed(args.work / "indexes" / corpus / variant)
                 else "missing"
             )
             print(f"{corpus:14s} extract={extracted:10s} arm={armed:8s}")
             continue
-        index_dir = args.work / "indexes" / corpus / variant
-        indexed = "indexed" if is_indexed(index_dir) else "missing"
+        indexed = (
+            "indexed"
+            if variant is not None
+            and is_indexed(args.work / "indexes" / corpus / variant)
+            else "missing"
+        )
         counts = {}
         for mode in ("local", "global"):
             sidecar = args.work / "results" / mode / f"{corpus}.sidecar.jsonl"

@@ -65,8 +65,12 @@ def ready_jobs(work):
     """Return pending jobs whose dependencies are all done, best first."""
     grouped = list_jobs(work)
     done_ids = {job["id"] for job in grouped["done"]}
-    ready = [job for job in grouped["pending"] if set(job.get("depends_on", [])) <= done_ids]
-    return sorted(ready, key=lambda job: (-job.get("priority", 0), job.get("created", "")))
+    ready = [
+        job for job in grouped["pending"] if set(job.get("depends_on", [])) <= done_ids
+    ]
+    return sorted(
+        ready, key=lambda job: (-job.get("priority", 0), job.get("created", ""))
+    )
 
 
 def claim(work, job):

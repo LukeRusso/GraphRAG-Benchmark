@@ -95,7 +95,7 @@ def check_tokens(profile):
 
 
 def check_profile_structure(profile):
-    """Check a loaded profile carries the fields the renderer needs."""
+    """Check a loaded profile carries the fields the settings translation needs."""
     if not isinstance(profile, dict):
         return [_check("profile:structure", False, "not a mapping")]
     name = profile.get("profile")
@@ -141,15 +141,17 @@ def check_env(profile, env=None):
 
 
 def check_settings(profile):
-    """Check a profile renders to settings and a downstream variant."""
+    """Check a profile translates to settings and a downstream variant."""
     from bench_harness.graphrag.variants import downstream_variant_for, settings_for
 
     dv = downstream_variant_for
-    render = _attempt("settings:render", lambda: settings_for(profile, "metrics")[1])
+    index_settings_check = _attempt(
+        "settings:index_settings", lambda: settings_for(profile, "metrics")[1]
+    )
     variant = _attempt(
         "settings:downstream_variant", lambda: dv(profile, "leiden", "x")
     )
-    return [render, variant]
+    return [index_settings_check, variant]
 
 
 def check_server(profile, require_server=False, healthy_fn=None):

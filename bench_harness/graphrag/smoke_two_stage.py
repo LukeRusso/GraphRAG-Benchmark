@@ -1,11 +1,11 @@
 """Two-stage mock-model smoke over the min-csv fixture.
 
-Renders full, Stage-A extract, and Stage-B downstream settings with the
-bench renderer, swaps every model to a mock after loading, runs all three
-pipelines in-process, and checks the frozen-graph partition against the
+Builds full, Stage-A extract, and Stage-B downstream settings with the
+bench profile translation, swaps every model to a mock after loading, runs all
+three pipelines in-process, and checks the frozen-graph partition against the
 standard run plus zero summarisation calls downstream. Models are mocked
-after load because the renderer emits litellm blocks; the fixture input is
-csv where the renderer emits text.
+after load because the profile translation emits litellm blocks; the fixture
+input is csv where the profile translation emits text.
 """
 
 
@@ -86,7 +86,9 @@ def mock_models(config, root, summarize_response):
     embedding = config.embedding_models["default_embedding_model"]
     embedding.type = "mock"
     embedding.mock_responses = [0.0] * 3072
-    for model in list(config.completion_models.values()) + list(config.embedding_models.values()):
+    for model in list(config.completion_models.values()) + list(
+        config.embedding_models.values()
+    ):
         if model.metrics:
             model.metrics.base_dir = str(root / "metrics")
     config.cluster_graph.seed = 42
@@ -106,9 +108,15 @@ def run_project(root, method_name, summarize_response):
     from graphrag.config.load_config import load_config
 
     config = mock_models(load_config(root), root, summarize_response)
-    outputs = asyncio.run(build_index(config, method=getattr(IndexingMethod, method_name)))
+    outputs = asyncio.run(
+        build_index(config, method=getattr(IndexingMethod, method_name))
+    )
     names = [output.workflow for output in outputs]
-    errors = [f"{output.workflow}: {output.error}" for output in outputs if output.error is not None]
+    errors = [
+        f"{output.workflow}: {output.error}"
+        for output in outputs
+        if output.error is not None
+    ]
     print(f"{root.name} method={method_name} workflows={names}")
     if errors:
         raise SystemExit(f"errors in {root.name}: {errors}")
@@ -133,7 +141,11 @@ def level0_partition(output_dir):
 def cache_file_count(root, stage):
     """Return the cache file count recorded for one workflow stage."""
     directory = root / "cache" / stage
-    return len([path for path in directory.rglob("*") if path.is_file()]) if directory.exists() else 0
+    return (
+        len([path for path in directory.rglob("*") if path.is_file()])
+        if directory.exists()
+        else 0
+    )
 
 
 def main():
@@ -145,16 +157,25 @@ def main():
     import pandas as pd
     import yaml
 
-    from bench_harness.graphrag.render_settings import (
-        render,
-        render_downstream,
-        render_extract,
+    from bench_harness.graphrag.profile_settings import (
+        extract_graph_settings,
+        index_settings,
+        post_extract_settings,
     )
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", type=Path, default=Path("/tmp/two-stage-smoke"))
-    parser.add_argument("--fixture-input", type=Path, default=Path("/home/luke/git/masters/graphrag/tests/fixtures/min-csv/input"))
-    parser.add_argument("--profile", type=Path, default=Path(__file__).resolve().parents[1] / "graphrag/profiles/qwen25-7b-awq-vllm.yaml")
+    parser.add_argument(
+        "--fixture-input",
+        type=Path,
+        default=Path("/home/luke/git/masters/graphrag/tests/fixtures/min-csv/input"),
+    )
+    parser.add_argument(
+        "--profile",
+        type=Path,
+        default=Path(__file__).resolve().parents[1]
+        / "graphrag/profiles/qwen25-7b-awq-vllm.yaml",
+    )
     args = parser.parse_args()
 
     if args.work.exists():
@@ -163,9 +184,17 @@ def main():
     full_root = args.work / "full"
     extract_root = args.work / "extract"
     arm_root = args.work / "arm"
-    write_project(full_root, render(profile, str(full_root / "metrics")), args.fixture_input)
-    write_project(extract_root, render_extract(profile, str(extract_root / "metrics")), args.fixture_input)
-    downstream = render_downstream(
+    write_project(
+        full_root,
+        index_settings(profile, str(full_root / "metrics")),
+        args.fixture_input,
+    )
+    write_project(
+        extract_root,
+        extract_graph_settings(profile, str(extract_root / "metrics")),
+        args.fixture_input,
+    )
+    downstream = post_extract_settings(
         profile,
         arm_config={"cluster_graph": {"algorithm": "Leiden"}},
         extract_dir=str(extract_root / "output"),
@@ -185,7 +214,9 @@ def main():
         "finalize_graph",
     ]
     assert extract_workflows == expected_extract, extract_workflows
-    assert "load_graph" in arm_workflows and "extract_graph" not in arm_workflows, arm_workflows
+    assert "load_graph" in arm_workflows and "extract_graph" not in arm_workflows, (
+        arm_workflows
+    )
 
     full_partition = level0_partition(full_root / "output")
     arm_partition = level0_partition(arm_root / "output")
@@ -195,7 +226,9 @@ def main():
 
     frozen = pd.read_parquet(extract_root / "output/entities.parquet")
     full_entities = pd.read_parquet(full_root / "output/entities.parquet")
-    assert set(frozen["title"]) == set(full_entities["title"]), "frozen graph titles differ from full run"
+    assert set(frozen["title"]) == set(full_entities["title"]), (
+        "frozen graph titles differ from full run"
+    )
     frozen_counts = {
         name: len(pd.read_parquet(extract_root / "output" / f"{name}.parquet"))
         for name in ("entities", "relationships", "text_units")
@@ -203,13 +236,22 @@ def main():
     print(f"frozen graph counts: {frozen_counts}")
 
     arm_entities = pd.read_parquet(arm_root / "output/entities.parquet")
-    assert not arm_entities["description"].astype(str).str.contains(SENTINEL, regex=False).any(), "G2 failed: downstream summarisation sentinel present"
+    assert (
+        not arm_entities["description"]
+        .astype(str)
+        .str.contains(SENTINEL, regex=False)
+        .any()
+    ), "G2 failed: downstream summarisation sentinel present"
     summarize_cache = cache_file_count(arm_root, "summarize_descriptions")
     report_cache = cache_file_count(arm_root, "community_reporting")
     reports = pd.read_parquet(arm_root / "output/community_reports.parquet")
     print(f"arm summarize_descriptions cache files: {summarize_cache}")
-    print(f"arm community_reporting cache files: {report_cache}, reports rows: {len(reports)}")
-    assert summarize_cache == 0, "G2 failed: downstream summarisation cache entries present"
+    print(
+        f"arm community_reporting cache files: {report_cache}, reports rows: {len(reports)}"
+    )
+    assert summarize_cache == 0, (
+        "G2 failed: downstream summarisation cache entries present"
+    )
     assert len(reports) > 0, "downstream community reports missing"
     print("SMOKE PASS")
 

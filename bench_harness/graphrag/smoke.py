@@ -57,7 +57,11 @@ def verify_run(work, corpus=None, bench_root=None, results_path=None, expected=N
     import json
     from pathlib import Path
 
-    path = Path(results_path) if results_path else Path(work) / "results" / "local" / f"{corpus}.json"
+    path = (
+        Path(results_path)
+        if results_path
+        else Path(work) / "results" / "local" / f"{corpus}.json"
+    )
     if not path.exists():
         return False
     try:
@@ -79,7 +83,16 @@ def verify_score(work, corpus=None, summary_path=None):
 
     if summary_path is None and corpus is None:
         return False
-    path = Path(summary_path) if summary_path else Path(work) / "scores" / "vllm-qwen34b" / "local" / str(corpus) / "summary.json"
+    path = (
+        Path(summary_path)
+        if summary_path
+        else Path(work)
+        / "scores"
+        / "vllm-qwen34b"
+        / "local"
+        / str(corpus)
+        / "summary.json"
+    )
     return path.exists()
 
 
@@ -93,15 +106,47 @@ def build_jobs(work, corpus, reader_profile, extract_profile):
     )
 
     _, extract_variant = extract_settings_for(extract_profile, "metrics")
-    extract_job = make_job("extract", corpus, extract_profile["profile"], extract_variant, priority=100)
+    extract_job = make_job(
+        "extract", corpus, extract_profile["profile"], extract_variant, priority=100
+    )
     frozen_variant = frozen_extract_variant(work, reader_profile)
     arm_variant = downstream_variant_for(reader_profile, "leiden", frozen_variant)
-    arm_job = make_job("arm", corpus, reader_profile["profile"], arm_variant, depends_on=[extract_job["id"]], priority=50, params={"arm": "leiden"})
-    run_job = make_job("run", corpus, reader_profile["profile"], arm_variant, depends_on=[arm_job["id"]], priority=40, params={"mode": "local", "arm": "leiden", "concurrency": 16})
+    arm_job = make_job(
+        "arm",
+        corpus,
+        reader_profile["profile"],
+        arm_variant,
+        depends_on=[extract_job["id"]],
+        priority=50,
+        params={"arm": "leiden"},
+    )
+    run_job = make_job(
+        "run",
+        corpus,
+        reader_profile["profile"],
+        arm_variant,
+        depends_on=[arm_job["id"]],
+        priority=40,
+        params={"mode": "local", "arm": "leiden", "concurrency": 16},
+    )
     reader = reader_profile.get("roles", {}).get("reader", {})
     score_job = make_job(
-        "score", corpus, reader_profile["profile"], arm_variant, depends_on=[run_job["id"]], priority=30,
-        params={"mode": "local", "arm": "leiden", "judge_label": "vllm-qwen34b", "judge_mode": "API", "judge_model": reader.get("model", ""), "base_url": reader.get("base_url", ""), "timeout": 300, "max_concurrent": 16},
+        "score",
+        corpus,
+        reader_profile["profile"],
+        arm_variant,
+        depends_on=[run_job["id"]],
+        priority=30,
+        params={
+            "mode": "local",
+            "arm": "leiden",
+            "judge_label": "vllm-qwen34b",
+            "judge_mode": "API",
+            "judge_model": reader.get("model", ""),
+            "base_url": reader.get("base_url", ""),
+            "timeout": 300,
+            "max_concurrent": 16,
+        },
     )
     return [extract_job, arm_job, run_job, score_job], extract_variant, arm_variant
 
@@ -126,13 +171,22 @@ def wait_stage(work, job, verify, timeout_seconds):
             if verify():
                 print(f"{job['kind']} done {job['id']} verified", flush=True)
                 return 0
-            print(f"failed {job['kind']} {job['id']} verification log={log_path} hint=tail -n 100 {log_path}", flush=True)
+            print(
+                f"failed {job['kind']} {job['id']} verification log={log_path} hint=tail -n 100 {log_path}",
+                flush=True,
+            )
             return 1
         if state == "failed":
-            print(f"failed {job['kind']} {job['id']} state=failed log={log_path} hint=tail -n 100 {log_path}", flush=True)
+            print(
+                f"failed {job['kind']} {job['id']} state=failed log={log_path} hint=tail -n 100 {log_path}",
+                flush=True,
+            )
             return 1
         if time.monotonic() >= deadline:
-            print(f"failed {job['kind']} {job['id']} timeout state={state} log={log_path} hint=tail -n 100 {log_path}", flush=True)
+            print(
+                f"failed {job['kind']} {job['id']} timeout state={state} log={log_path} hint=tail -n 100 {log_path}",
+                flush=True,
+            )
             return 1
         time.sleep(20)
 
@@ -167,7 +221,9 @@ def main(argv=None):
         args.extract_profile = args.profile.parent / "qwen35llama.yaml"
     reader_profile = load_profile(args.profile)
     extract_profile = load_profile(args.extract_profile)
-    jobs, extract_variant, arm_variant = build_jobs(args.work, args.corpus, reader_profile, extract_profile)
+    jobs, extract_variant, arm_variant = build_jobs(
+        args.work, args.corpus, reader_profile, extract_profile
+    )
     for job in jobs:
         enqueue_missing(args.work, job)
     checks = [

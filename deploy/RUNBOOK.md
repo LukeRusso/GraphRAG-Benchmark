@@ -79,6 +79,6 @@ YAML selected by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
   multi-worker-safe queue, batch mode + `sbatch` templates. Until then,
   Spartan is a data-preparation and transfer target, not an executor.
 - Transferring desktop indices: rsync `work/` to GPFS (whole tree is ~3 GB),
-  then re-render each index `settings.yaml` under the Spartan runtime (absolute
+  then re-generate each index `settings.yaml` under the Spartan runtime (absolute
   model/metrics paths are baked in). Stop the desktop worker before copying
   the queue, or copy results only and score on Spartan.

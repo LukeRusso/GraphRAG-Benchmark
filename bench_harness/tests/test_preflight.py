@@ -256,12 +256,12 @@ def test_run_preflight_happy_path(tmp_path):
     assert {
         "profile:load",
         "profile:tokens",
-        "settings:render",
+        "settings:index_settings",
         "settings:downstream_variant",
         "server:health",
         "env:base_url",
     } <= names
-    assert by_name(report)["settings:render"].detail.startswith("testprof-")
+    assert by_name(report)["settings:index_settings"].detail.startswith("testprof-")
 
 
 def test_run_preflight_substitutes_runtime_tokens(tmp_path):
@@ -290,15 +290,15 @@ def test_run_preflight_leftover_token_fails(tmp_path):
     assert by_name(report)["profile:tokens"].ok is False
 
 
-def test_run_preflight_broken_profile_reports_render_failure(tmp_path):
-    """An unrenderable profile fails settings checks without raising."""
+def test_run_preflight_broken_profile_reports_settings_failure(tmp_path):
+    """An untranslatable profile fails settings checks without raising."""
     runtime = good_runtime(tmp_path)
     profile = good_profile()
     del profile["indexing"]
     path = write_profile(tmp_path, profile)
     report = run_preflight(path, runtime, env={}, healthy_fn=lambda url: True)
     assert report.ok is False
-    assert by_name(report)["settings:render"].ok is False
+    assert by_name(report)["settings:index_settings"].ok is False
     assert by_name(report)["profile:indexing"].ok is False
 
 
@@ -307,7 +307,7 @@ def test_run_preflight_missing_file_fails_load(tmp_path):
     report = run_preflight(tmp_path / "absent.yaml", good_runtime(tmp_path), env={})
     assert report.ok is False
     assert by_name(report)["profile:load"].ok is False
-    assert "settings:render" not in by_name(report)
+    assert "settings:index_settings" not in by_name(report)
 
 
 def test_run_preflight_without_profile_checks_runtime_only(tmp_path):

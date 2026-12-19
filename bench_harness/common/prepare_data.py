@@ -80,7 +80,9 @@ def main(argv=None):
     )
 
     total_tokens = sum(c["tokens"] for c in corpus_manifest)
-    print(f"corpora={len(corpus_manifest)} tokens={total_tokens} questions={questions_manifest['total']}")
+    print(
+        f"corpora={len(corpus_manifest)} tokens={total_tokens} questions={questions_manifest['total']}"
+    )
 
 
 if __name__ == "__main__":

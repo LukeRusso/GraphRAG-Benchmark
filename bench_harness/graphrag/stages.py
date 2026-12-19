@@ -31,8 +31,7 @@ def _ensure_server(profile):
         )
 
 
-
-def cmd_index(args):
+def run_build_index(args):
     """Index every corpus not already built for the profile variant."""
     import os
     import shutil
@@ -62,25 +61,47 @@ def cmd_index(args):
         backend = backend_for(profile)
         before = backend.snapshot()
         if backend.name != "none" and before is None:
-            raise SystemExit(f"{backend.name} metrics endpoint unreachable; refusing to index unmeasured")
+            raise SystemExit(
+                f"{backend.name} metrics endpoint unreachable; refusing to index unmeasured"
+            )
         (index_dir / "input").mkdir(parents=True, exist_ok=True)
-        shutil.copy(args.work / "inputs" / f"{corpus}.txt", index_dir / "input" / f"{corpus}.txt")
+        shutil.copy(
+            args.work / "inputs" / f"{corpus}.txt",
+            index_dir / "input" / f"{corpus}.txt",
+        )
         (index_dir / "settings.yaml").write_text(settings_text)
         log_path = args.work / "logs" / f"index-{corpus}.log"
         started = time.time()
         with log_path.open("w") as log:
             try:
                 result = subprocess.run(
-                    [args.python, "-m", "graphrag", "index", "--root", ".", "--method", "standard"],
-                    cwd=index_dir, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=7200, check=False,
+                    [
+                        args.python,
+                        "-m",
+                        "graphrag",
+                        "index",
+                        "--root",
+                        ".",
+                        "--method",
+                        "standard",
+                    ],
+                    cwd=index_dir,
+                    env=env,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    timeout=7200,
+                    check=False,
                 )
                 returncode = result.returncode
             except subprocess.TimeoutExpired:
                 returncode = -9
         elapsed = round(time.time() - started)
         manifest = {
-            "corpus": corpus, "variant": variant, "profile": profile["profile"],
-            "exit": returncode, "elapsed_s": elapsed,
+            "corpus": corpus,
+            "variant": variant,
+            "profile": profile["profile"],
+            "exit": returncode,
+            "elapsed_s": elapsed,
             "prometheus": diff(before, backend.snapshot()),
             "cache_audit": finish_reason_counts(index_dir / "cache"),
         }
@@ -90,22 +111,42 @@ def cmd_index(args):
 
             stats = json.loads(stats_path.read_text())
             manifest["total_runtime_s"] = stats.get("total_runtime")
-            manifest["workflows_s"] = {k: round(v["overall"], 1) for k, v in stats.get("workflows", {}).items()}
+            manifest["workflows_s"] = {
+                k: round(v["overall"], 1) for k, v in stats.get("workflows", {}).items()
+            }
         manifest["counts"] = parquet_counts(index_dir)
         write_json(manifest_path, manifest)
         print(f"built {corpus} exit={returncode} elapsed={elapsed}s")
         if returncode != 0:
             failed = True
         if args.sync_to:
-            sync_paths([index_dir / "cache", index_dir / "metrics", index_dir / "output/stats.json", manifest_path], args.sync_to)
+            sync_paths(
+                [
+                    index_dir / "cache",
+                    index_dir / "metrics",
+                    index_dir / "output/stats.json",
+                    manifest_path,
+                ],
+                args.sync_to,
+            )
     if failed:
         raise SystemExit(1)
     if not args.dry_run:
         write_json(args.work / "manifests/index-complete.json", {"variant": variant})
 
 
-
-def execute_stage(args, profile, corpus, variant, index_dir, manifest_path, stage, method, log_name, extra=None):
+def execute_stage(
+    args,
+    profile,
+    corpus,
+    variant,
+    index_dir,
+    manifest_path,
+    stage,
+    method,
+    log_name,
+    extra=None,
+):
     """Run one indexing stage subprocess and write its per-stage manifest."""
     import os
     import subprocess
@@ -119,23 +160,43 @@ def execute_stage(args, profile, corpus, variant, index_dir, manifest_path, stag
     backend = backend_for(profile)
     before = backend.snapshot()
     if backend.name != "none" and before is None:
-        raise SystemExit(f"{backend.name} metrics endpoint unreachable; refusing to index unmeasured")
+        raise SystemExit(
+            f"{backend.name} metrics endpoint unreachable; refusing to index unmeasured"
+        )
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     log_path = args.work / "logs" / log_name
     started = time.time()
     with log_path.open("w") as log:
         try:
             result = subprocess.run(
-                [args.python, "-m", "graphrag", "index", "--root", ".", "--method", method],
-                cwd=index_dir, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=7200, check=False,
+                [
+                    args.python,
+                    "-m",
+                    "graphrag",
+                    "index",
+                    "--root",
+                    ".",
+                    "--method",
+                    method,
+                ],
+                cwd=index_dir,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=7200,
+                check=False,
             )
             returncode = result.returncode
         except subprocess.TimeoutExpired:
             returncode = -9
     elapsed = round(time.time() - started)
     manifest = {
-        "corpus": corpus, "stage": stage, "variant": variant, "profile": profile["profile"],
-        "exit": returncode, "elapsed_s": elapsed,
+        "corpus": corpus,
+        "stage": stage,
+        "variant": variant,
+        "profile": profile["profile"],
+        "exit": returncode,
+        "elapsed_s": elapsed,
         "prometheus": diff(before, backend.snapshot()),
         "cache_audit": finish_reason_counts(index_dir / "cache"),
     }
@@ -146,17 +207,26 @@ def execute_stage(args, profile, corpus, variant, index_dir, manifest_path, stag
 
         stats = json.loads(stats_path.read_text())
         manifest["total_runtime_s"] = stats.get("total_runtime")
-        manifest["workflows_s"] = {k: round(v["overall"], 1) for k, v in stats.get("workflows", {}).items()}
+        manifest["workflows_s"] = {
+            k: round(v["overall"], 1) for k, v in stats.get("workflows", {}).items()
+        }
     manifest["counts"] = parquet_counts(index_dir)
     write_json(manifest_path, manifest)
     print(f"{stage} {corpus} exit={returncode} elapsed={elapsed}s")
     if args.sync_to:
-        sync_paths([index_dir / "cache", index_dir / "metrics", index_dir / "output/stats.json", manifest_path], args.sync_to)
+        sync_paths(
+            [
+                index_dir / "cache",
+                index_dir / "metrics",
+                index_dir / "output/stats.json",
+                manifest_path,
+            ],
+            args.sync_to,
+        )
     return returncode
 
 
-
-def cmd_extract(args):
+def run_extract_graph(args):
     """Build the frozen Stage-A graph for every corpus not already extracted."""
     import shutil
 
@@ -177,10 +247,25 @@ def cmd_extract(args):
         if args.dry_run:
             continue
         (index_dir / "input").mkdir(parents=True, exist_ok=True)
-        shutil.copy(args.work / "inputs" / f"{corpus}.txt", index_dir / "input" / f"{corpus}.txt")
+        shutil.copy(
+            args.work / "inputs" / f"{corpus}.txt",
+            index_dir / "input" / f"{corpus}.txt",
+        )
         (index_dir / "settings.yaml").write_text(settings_text)
-        if execute_stage(args, profile, corpus, variant, index_dir, manifest_path,
-                         "extract", "standard", f"extract-{corpus}.log") != 0:
+        if (
+            execute_stage(
+                args,
+                profile,
+                corpus,
+                variant,
+                index_dir,
+                manifest_path,
+                "extract",
+                "standard",
+                f"extract-{corpus}.log",
+            )
+            != 0
+        ):
             failed = True
     if failed:
         raise SystemExit(1)
@@ -188,8 +273,7 @@ def cmd_extract(args):
         write_json(args.work / "manifests/extract-complete.json", {"variant": variant})
 
 
-
-def cmd_arm(args):
+def run_build_communities(args):
     """Build one downstream arm from the frozen Stage-A graph per corpus."""
     profile = load_profile(args.profile)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
@@ -205,21 +289,41 @@ def cmd_arm(args):
         if manifest_path.exists() and is_indexed(index_dir):
             print(f"skip arm {args.arm} {corpus} ({variant})")
             continue
-        settings_text, _ = downstream_settings_for(profile, args.arm, extract_dir, extract_variant, index_dir / "metrics")
+        settings_text, _ = downstream_settings_for(
+            profile, args.arm, extract_dir, extract_variant, index_dir / "metrics"
+        )
         print(f"arm {args.arm} {corpus} variant={variant} dry_run={args.dry_run}")
         if args.dry_run:
             continue
         index_dir.mkdir(parents=True, exist_ok=True)
         (index_dir / "settings.yaml").write_text(settings_text)
-        if execute_stage(args, profile, corpus, variant, index_dir, manifest_path,
-                         "arm", "graph", f"arm-{corpus}-{args.arm}.log",
-                         extra={"arm": args.arm, "extract_variant": extract_variant, "extract_dir": str(extract_dir)}) != 0:
+        if (
+            execute_stage(
+                args,
+                profile,
+                corpus,
+                variant,
+                index_dir,
+                manifest_path,
+                "arm",
+                "graph",
+                f"arm-{corpus}-{args.arm}.log",
+                extra={
+                    "arm": args.arm,
+                    "extract_variant": extract_variant,
+                    "extract_dir": str(extract_dir),
+                },
+            )
+            != 0
+        ):
             failed = True
     if failed:
         raise SystemExit(1)
     if not args.dry_run and variant:
-        write_json(args.work / "manifests/arm-complete.json", {"variant": variant, "arm": args.arm})
-
+        write_json(
+            args.work / "manifests/arm-complete.json",
+            {"variant": variant, "arm": args.arm},
+        )
 
 
 def expected_questions(bench_root, corpus):
@@ -230,8 +334,7 @@ def expected_questions(bench_root, corpus):
     return sum(1 for row in rows if row["source"] == corpus)
 
 
-
-def cmd_run(args):
+def run_queries(args):
     """Run one search mode over every indexed corpus."""
     import json
     import os
@@ -282,12 +385,30 @@ def cmd_run(args):
         with log_path.open("w") as log:
             try:
                 result = subprocess.run(
-                    [args.python, str(args.bench_root / "Examples/run_graphrag.py"),
-                     "--root", str(index_dir), "--corpus", corpus,
-                     "--questions-file", str(questions_file(args.bench_root, corpus)),
-                     "--mode", args.mode, "--concurrency", str(args.concurrency),
-                     "--results", str(results), "--sidecar", str(sidecar)],
-                    cwd=args.bench_root, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=43200, check=False,
+                    [
+                        args.python,
+                        str(args.bench_root / "Examples/run_graphrag.py"),
+                        "--root",
+                        str(index_dir),
+                        "--corpus",
+                        corpus,
+                        "--questions-file",
+                        str(questions_file(args.bench_root, corpus)),
+                        "--mode",
+                        args.mode,
+                        "--concurrency",
+                        str(args.concurrency),
+                        "--results",
+                        str(results),
+                        "--sidecar",
+                        str(sidecar),
+                    ],
+                    cwd=args.bench_root,
+                    env=env,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    timeout=43200,
+                    check=False,
                 )
                 returncode = result.returncode
             except subprocess.TimeoutExpired:
@@ -296,30 +417,47 @@ def cmd_run(args):
             expected = expected_questions(args.bench_root, corpus)
             answered = len(json.loads(results.read_text())) if results.exists() else 0
             if answered != expected:
-                print(f"incomplete results for {corpus}: {answered}/{expected} answers, clearing for retry", flush=True)
+                print(
+                    f"incomplete results for {corpus}: {answered}/{expected} answers, clearing for retry",
+                    flush=True,
+                )
                 results.unlink(missing_ok=True)
                 sidecar.unlink(missing_ok=True)
                 returncode = 1
         usage = {
-            "corpus": corpus, "mode": args.mode, "variant": variant,
-            "exit": returncode, "elapsed_s": round(time.time() - started),
+            "corpus": corpus,
+            "mode": args.mode,
+            "variant": variant,
+            "exit": returncode,
+            "elapsed_s": round(time.time() - started),
             "prometheus": diff(before, backend.snapshot()),
-            "sidecar_lines": len(sidecar.read_text().splitlines()) if sidecar.exists() else 0,
+            "sidecar_lines": len(sidecar.read_text().splitlines())
+            if sidecar.exists()
+            else 0,
         }
         write_json(args.work / "manifests" / f"usage-{corpus}-{args.mode}.json", usage)
         print(f"ran {corpus} exit={returncode} elapsed={usage['elapsed_s']}s")
         if returncode != 0:
             failed = True
         if args.sync_to:
-            sync_paths([results, sidecar, args.work / "manifests" / f"usage-{corpus}-{args.mode}.json"], args.sync_to)
+            sync_paths(
+                [
+                    results,
+                    sidecar,
+                    args.work / "manifests" / f"usage-{corpus}-{args.mode}.json",
+                ],
+                args.sync_to,
+            )
     if failed:
         raise SystemExit(1)
     if not args.dry_run:
-        write_json(args.work / "manifests" / f"run-complete-{args.mode}.json", {"mode": args.mode, "variant": variant})
+        write_json(
+            args.work / "manifests" / f"run-complete-{args.mode}.json",
+            {"mode": args.mode, "variant": variant},
+        )
 
 
-
-def cmd_score(args):
+def run_score(args):
     """Score every results file for one mode with the accounted wrapper."""
     import os
     import subprocess
@@ -340,20 +478,43 @@ def cmd_score(args):
             continue
         _ensure_server(profile)
         cmd = [
-            args.bench_python, "-m", "bench_harness.common.score_wrapper",
-            "--bench-root", str(args.bench_root), "--bench-python", args.bench_python,
-            "--results", str(results), "--out-dir", str(out_dir),
-            "--judge-mode", args.judge_mode, "--judge-model", args.judge_model,
-            "--base-url", args.base_url, "--timeout", str(args.timeout),
-            "--max-concurrent", str(args.max_concurrent), "--raw-log", str(out_dir / "raw_log.jsonl"),
+            args.bench_python,
+            "-m",
+            "bench_harness.common.score_wrapper",
+            "--bench-root",
+            str(args.bench_root),
+            "--bench-python",
+            args.bench_python,
+            "--results",
+            str(results),
+            "--out-dir",
+            str(out_dir),
+            "--judge-mode",
+            args.judge_mode,
+            "--judge-model",
+            args.judge_model,
+            "--base-url",
+            args.base_url,
+            "--timeout",
+            str(args.timeout),
+            "--max-concurrent",
+            str(args.max_concurrent),
+            "--raw-log",
+            str(out_dir / "raw_log.jsonl"),
         ]
         log_path = args.work / "logs" / f"score-{corpus}-{args.mode}.log"
         with log_path.open("w") as log:
-            result = subprocess.run(cmd, cwd=args.bench_root, env=env, stdout=log, stderr=subprocess.STDOUT, check=False)
+            result = subprocess.run(
+                cmd,
+                cwd=args.bench_root,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                check=False,
+            )
         print(f"scored {corpus} exit={result.returncode}")
         if args.sync_to:
             sync_paths([out_dir], args.sync_to)
-
 
 
 def cmd_status(args):
@@ -366,8 +527,16 @@ def cmd_status(args):
     for corpus in corpus_names(args.work):
         if arm:
             extract_variant = frozen_extract_variant(args.work, profile)
-            extracted = "extracted" if is_extracted(args.work / "indexes" / corpus / extract_variant) else "missing"
-            armed = "armed" if is_indexed(args.work / "indexes" / corpus / variant) else "missing"
+            extracted = (
+                "extracted"
+                if is_extracted(args.work / "indexes" / corpus / extract_variant)
+                else "missing"
+            )
+            armed = (
+                "armed"
+                if is_indexed(args.work / "indexes" / corpus / variant)
+                else "missing"
+            )
             print(f"{corpus:14s} extract={extracted:10s} arm={armed:8s}")
             continue
         index_dir = args.work / "indexes" / corpus / variant
@@ -375,7 +544,12 @@ def cmd_status(args):
         counts = {}
         for mode in ("local", "global"):
             sidecar = args.work / "results" / mode / f"{corpus}.sidecar.jsonl"
-            counts[mode] = len(sidecar.read_text().splitlines()) if sidecar.exists() else 0
-        scored = (args.work / "scores" / args.judge_label / "local" / corpus / "summary.json").exists()
-        print(f"{corpus:14s} index={indexed:8s} local={counts['local']:5d} global={counts['global']:5d} scored_local={scored}")
-
+            counts[mode] = (
+                len(sidecar.read_text().splitlines()) if sidecar.exists() else 0
+            )
+        scored = (
+            args.work / "scores" / args.judge_label / "local" / corpus / "summary.json"
+        ).exists()
+        print(
+            f"{corpus:14s} index={indexed:8s} local={counts['local']:5d} global={counts['global']:5d} scored_local={scored}"
+        )

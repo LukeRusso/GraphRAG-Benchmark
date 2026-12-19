@@ -32,11 +32,17 @@ def run_driver(bench_root, python, module, args, results_file, output_file, extr
     import subprocess
 
     cmd = [
-        str(python), "-m", module,
-        "--mode", args.judge_mode,
-        "--model", args.judge_model,
-        "--data_file", str(results_file),
-        "--output_file", str(output_file),
+        str(python),
+        "-m",
+        module,
+        "--mode",
+        args.judge_mode,
+        "--model",
+        args.judge_model,
+        "--data_file",
+        str(results_file),
+        "--output_file",
+        str(output_file),
         *extra,
     ]
     if module == "Evaluation.generation_eval":
@@ -75,12 +81,22 @@ def main(argv=None):
     extra = ["--num_samples", str(args.num_samples)] if args.num_samples else []
 
     generation = run_driver(
-        args.bench_root, args.bench_python, "Evaluation.generation_eval", args,
-        args.results, args.out_dir / "generation.json", extra,
+        args.bench_root,
+        args.bench_python,
+        "Evaluation.generation_eval",
+        args,
+        args.results,
+        args.out_dir / "generation.json",
+        extra,
     )
     retrieval = run_driver(
-        args.bench_root, args.bench_python, "Evaluation.retrieval_eval", args,
-        args.results, args.out_dir / "retrieval.json", extra,
+        args.bench_root,
+        args.bench_python,
+        "Evaluation.retrieval_eval",
+        args,
+        args.results,
+        args.out_dir / "retrieval.json",
+        extra,
     )
 
     truncations = truncation_stats(results)
@@ -91,8 +107,11 @@ def main(argv=None):
         counts[counts_path.name] = json.loads(counts_path.read_text())
 
     fork_sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=args.bench_root,
-        capture_output=True, text=True, check=True,
+        ["git", "rev-parse", "HEAD"],
+        cwd=args.bench_root,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout.strip()
     provenance = {
         "bench_fork_sha": fork_sha,
@@ -101,11 +120,20 @@ def main(argv=None):
         "judge_model": args.judge_model,
         "timeout_s": args.timeout,
         "n_questions": len(results),
-        "n_truncated_retrieval": sum(s["over_retrieval_cap_20000"] for s in truncations),
+        "n_truncated_retrieval": sum(
+            s["over_retrieval_cap_20000"] for s in truncations
+        ),
     }
     (args.out_dir / "provenance.json").write_text(json.dumps(provenance, indent=2))
-    summary = {"generation": generation, "retrieval": retrieval, "counts": counts, "provenance": provenance}
-    (args.out_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
+    summary = {
+        "generation": generation,
+        "retrieval": retrieval,
+        "counts": counts,
+        "provenance": provenance,
+    }
+    (args.out_dir / "summary.json").write_text(
+        json.dumps(summary, indent=2, default=str)
+    )
     print(json.dumps(provenance, indent=2))
 
 

@@ -36,7 +36,6 @@ def make_job(
     }
 
 
-
 def pipeline_jobs(args, corpora):
     """Build the full index/run/score DAG for the given corpora."""
     profile = load_profile(args.profile)
@@ -135,7 +134,6 @@ def pipeline_jobs(args, corpora):
                 )
             )
     return jobs
-
 
 
 def cmd_enqueue(args):
@@ -252,7 +250,6 @@ def cmd_enqueue(args):
     print(f"enqueued {created} new jobs ({len(jobs) - created} already present)")
 
 
-
 def cmd_queue(args):
     """List queue states, cancel a pending job, or retry a finished job."""
     from bench_harness.common import queue as job_queue
@@ -279,4 +276,3 @@ def cmd_queue(args):
             print(
                 f"  {job['id']} pri={job.get('priority')} deps={deps} attempts={job.get('attempts', 0)}"
             )
-

@@ -27,13 +27,11 @@ def test_frozen_extract_variant_falls_back_without_manifest(tmp_path, monkeypatc
         "extract_settings_for",
         lambda profile, metrics_dir: (None, "extract-profile-99999999"),
     )
-    assert (
-        variants.frozen_extract_variant(tmp_path, {}) == "extract-profile-99999999"
-    )
+    assert variants.frozen_extract_variant(tmp_path, {}) == "extract-profile-99999999"
 
 
 def arm_args(tmp_path):
-    """Return minimal cmd_arm arguments rooted at a temporary work dir."""
+    """Return minimal run_build_communities arguments rooted at a temporary work dir."""
     return SimpleNamespace(
         work=tmp_path,
         profile=tmp_path / "profile.yaml",
@@ -45,10 +43,8 @@ def arm_args(tmp_path):
 
 
 def stub_arm(monkeypatch, stage_exit):
-    """Stub cmd_arm dependencies so execute_stage returns stage_exit."""
-    monkeypatch.setattr(
-        stages, "load_profile", lambda path: {"profile": "qwen34b"}
-    )
+    """Stub run_build_communities dependencies so execute_stage returns stage_exit."""
+    monkeypatch.setattr(stages, "load_profile", lambda path: {"profile": "qwen34b"})
     monkeypatch.setattr(
         variants,
         "extract_settings_for",
@@ -70,17 +66,17 @@ def stub_arm(monkeypatch, stage_exit):
     monkeypatch.setattr(stages, "execute_stage", lambda *a, **k: stage_exit)
 
 
-def test_cmd_arm_exits_nonzero_on_stage_failure(tmp_path, monkeypatch):
-    """A failed stage makes cmd_arm exit 1 without writing arm-complete."""
+def test_run_build_communities_exits_nonzero_on_stage_failure(tmp_path, monkeypatch):
+    """A failed stage makes run_build_communities exit 1 without writing arm-complete."""
     stub_arm(monkeypatch, 1)
     with pytest.raises(SystemExit) as raised:
-        stages.cmd_arm(arm_args(tmp_path))
+        stages.run_build_communities(arm_args(tmp_path))
     assert raised.value.code == 1
     assert not (tmp_path / "manifests/arm-complete.json").exists()
 
 
 def run_args(tmp_path):
-    """Return minimal cmd_run arguments rooted at a temporary work dir."""
+    """Return minimal run_queries arguments rooted at a temporary work dir."""
     return SimpleNamespace(
         work=tmp_path,
         bench_root=tmp_path,
@@ -97,7 +93,7 @@ def run_args(tmp_path):
 
 
 def stub_run(monkeypatch, tmp_path, answers):
-    """Stub cmd_run dependencies so the fake runner writes `answers` records."""
+    """Stub run_queries dependencies so the fake runner writes `answers` records."""
     questions = tmp_path / "questions.json"
     questions.write_text(json.dumps([{"source": "Novel-X"}] * 3))
     index_dir = tmp_path / "indexes/Novel-X/leiden-x/output"
@@ -106,12 +102,8 @@ def stub_run(monkeypatch, tmp_path, answers):
     monkeypatch.setattr(
         stages, "load_profile", lambda path: {"profile": "x", "roles": {}}
     )
-    monkeypatch.setattr(
-        stages, "variant_for", lambda profile, arm, work: "leiden-x"
-    )
-    monkeypatch.setattr(
-        stages, "questions_file", lambda bench_root, corpus: questions
-    )
+    monkeypatch.setattr(stages, "variant_for", lambda profile, arm, work: "leiden-x")
+    monkeypatch.setattr(stages, "questions_file", lambda bench_root, corpus: questions)
 
     def fake_run(cmd, **kwargs):
         results = cmd[cmd.index("--results") + 1]
@@ -125,41 +117,41 @@ def stub_run(monkeypatch, tmp_path, answers):
     monkeypatch.setattr("subprocess.run", fake_run)
 
 
-def test_cmd_run_incomplete_results_retry(tmp_path, monkeypatch):
-    """A short results file is cleared and cmd_run exits 1 for a retry."""
+def test_run_queries_incomplete_results_retry(tmp_path, monkeypatch):
+    """A short results file is cleared and run_queries exits 1 for a retry."""
     stub_run(monkeypatch, tmp_path, answers=1)
     sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text("{}\n")
     with pytest.raises(SystemExit) as raised:
-        stages.cmd_run(run_args(tmp_path))
+        stages.run_queries(run_args(tmp_path))
     assert raised.value.code == 1
     assert not (tmp_path / "results/global/Novel-X.json").exists()
     assert not sidecar.exists()
     assert not (tmp_path / "manifests/run-complete-global.json").exists()
 
 
-def test_cmd_run_complete_results_pass(tmp_path, monkeypatch):
-    """A full results file lets cmd_run finish and write run-complete."""
+def test_run_queries_complete_results_pass(tmp_path, monkeypatch):
+    """A full results file lets run_queries finish and write run-complete."""
     stub_run(monkeypatch, tmp_path, answers=3)
-    stages.cmd_run(run_args(tmp_path))
+    stages.run_queries(run_args(tmp_path))
     results = json.loads((tmp_path / "results/global/Novel-X.json").read_text())
     assert len(results) == 3
     assert (tmp_path / "manifests/run-complete-global.json").exists()
 
 
-def test_cmd_run_sweeps_inconsistent_sidecar(tmp_path, monkeypatch):
+def test_run_queries_sweeps_inconsistent_sidecar(tmp_path, monkeypatch):
     """A sidecar ahead of results is cleared before the runner starts."""
     stub_run(monkeypatch, tmp_path, answers=3)
     sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text(json.dumps({"id": "0"}) + "\n" + json.dumps({"id": "1"}) + "\n")
-    stages.cmd_run(run_args(tmp_path))
+    stages.run_queries(run_args(tmp_path))
     seen = (tmp_path / "results/global/Novel-X.sidecar.seen").read_text()
     assert seen == "False"
 
 
-def test_cmd_run_keeps_consistent_sidecar(tmp_path, monkeypatch):
+def test_run_queries_keeps_consistent_sidecar(tmp_path, monkeypatch):
     """Matching sidecar and results survive the pre-run sweep."""
     stub_run(monkeypatch, tmp_path, answers=3)
     results_dir = tmp_path / "results/global"
@@ -170,15 +162,15 @@ def test_cmd_run_keeps_consistent_sidecar(tmp_path, monkeypatch):
     (results_dir / "Novel-X.sidecar.jsonl").write_text(
         "".join(json.dumps({"id": str(i)}) + "\n" for i in range(3))
     )
-    stages.cmd_run(run_args(tmp_path))
+    stages.run_queries(run_args(tmp_path))
     seen = (results_dir / "Novel-X.sidecar.seen").read_text()
     assert seen == "True"
 
 
-def test_cmd_arm_success_writes_complete(tmp_path, monkeypatch):
-    """A successful stage lets cmd_arm finish and write arm-complete."""
+def test_run_build_communities_success_writes_complete(tmp_path, monkeypatch):
+    """A successful stage lets run_build_communities finish and write arm-complete."""
     stub_arm(monkeypatch, 0)
-    stages.cmd_arm(arm_args(tmp_path))
+    stages.run_build_communities(arm_args(tmp_path))
     complete = json.loads((tmp_path / "manifests/arm-complete.json").read_text())
     assert complete == {"variant": "leiden-deadbeef", "arm": "leiden"}
 
@@ -204,9 +196,7 @@ def test_run_timed_kills_group_on_timeout(tmp_path):
     )
     started = time.monotonic()
     with (tmp_path / "child.log").open("w") as log:
-        rc = worker._run_timed(
-            [sys.executable, "-c", script], tmp_path, log, None, 2
-        )
+        rc = worker._run_timed([sys.executable, "-c", script], tmp_path, log, None, 2)
     assert rc == -9
     assert time.monotonic() - started < 20
     grandchild = int(pid_path.read_text())
@@ -245,7 +235,9 @@ def test_smoke_verify_run_count_mismatch(tmp_path):
     assert smoke.verify_run(tmp_path, "Novel-X", expected=3) is False
     assert smoke.verify_run(tmp_path, "Novel-X", expected=1) is True
     assert (
-        smoke.verify_run(tmp_path, "Novel-X", results_path=tmp_path / "missing.json", expected=1)
+        smoke.verify_run(
+            tmp_path, "Novel-X", results_path=tmp_path / "missing.json", expected=1
+        )
         is False
     )
 
@@ -277,4 +269,3 @@ def test_smoke_verify_extract_arm_and_score_paths(tmp_path):
     summary.parent.mkdir(parents=True)
     summary.write_text("{}")
     assert smoke.verify_score(tmp_path, "Novel-X") is True
-

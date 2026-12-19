@@ -32,7 +32,7 @@ Usage: bench.sh <command> [args]
   setup [--install-units] [--dry-run] [--runtime=FILE]
       Create work dirs and prepare corpus inputs (see deploy/setup.sh).
   preflight [--profile NAME]... [--require-server]
-      Verify runtime, venvs, models, datasets, GPU, disk, renders. Exit 1 on FAIL.
+      Verify runtime, venvs, models, datasets, GPU, disk, settings. Exit 1 on FAIL.
   enqueue [--profile=PATH] [--arm=leiden] [--only=CORPUS] [--judge-label=L] [--dry-run]
       Queue extract/arm/run/score DAG (priorities 100/50/40/40/30/30,
       judge taken from the profile's reader role).

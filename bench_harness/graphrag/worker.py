@@ -25,7 +25,6 @@ def _run_timed(cmd, cwd, log, env, timeout_s):
         return -9
 
 
-
 def execute_job(args, job):
     """Execute one claimed job as a subprocess of this module."""
 
@@ -112,7 +111,6 @@ def execute_job(args, job):
         return _run_timed(cmd, args.bench_root, log, None, timeout_s)
 
 
-
 def cmd_worker(args):
     """Run the queue worker loop until killed."""
     import time
@@ -144,4 +142,3 @@ def cmd_worker(args):
                 f"failed {job['id']} exit={returncode} attempts={job['attempts']}",
                 flush=True,
             )
-

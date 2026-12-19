@@ -1,12 +1,12 @@
-"""Render a GraphRAG settings.yaml from a bench-harness profile.
+"""Translate a bench profile schema to GraphRAG settings.
 
-The rendered file follows this fork's microsoft/graphrag settings schema, with
-Bench Appendix H.2 indexing values. Secrets are referenced by environment
+The translated settings follow this fork's microsoft/graphrag settings schema,
+with Bench Appendix H.2 indexing values. Secrets are referenced by environment
 variable name, never written into the file.
 """
 
 
-def model_block(role, metrics_dir=None, is_embedding=False):
+def model_settings(role, metrics_dir=None, is_embedding=False):
     """Return one completion/embedding model settings block for a profile role."""
     call_args = {"temperature": role.get("temperature", 0.0)}
     if role.get("max_tokens"):
@@ -18,7 +18,10 @@ def model_block(role, metrics_dir=None, is_embedding=False):
         "model_provider": role["provider"],
         "model": role["model"],
         "call_args": call_args,
-        "metrics": {"writer": "file", "base_dir": str(metrics_dir) if metrics_dir else "metrics"},
+        "metrics": {
+            "writer": "file",
+            "base_dir": str(metrics_dir) if metrics_dir else "metrics",
+        },
         "request_timeout": role.get("request_timeout", 600.0),
         "retry": {"type": "exponential_backoff", "max_retries": 3},
     }
@@ -36,18 +39,20 @@ def model_block(role, metrics_dir=None, is_embedding=False):
     return block
 
 
-def render(profile, metrics_dir=None):
+def index_settings(profile, metrics_dir=None):
     """Return the settings dictionary for a loaded profile."""
     idx = profile["indexing"]
     roles = profile["roles"]
     return {
         "concurrent_requests": profile.get("llm_concurrent_requests", 1),
         "completion_models": {
-            "extraction_model": model_block(roles["extraction"], metrics_dir),
-            "reader_model": model_block(roles["reader"], metrics_dir),
+            "extraction_model": model_settings(roles["extraction"], metrics_dir),
+            "reader_model": model_settings(roles["reader"], metrics_dir),
         },
         "embedding_models": {
-            "default_embedding_model": model_block(roles["embedding"], metrics_dir, is_embedding=True),
+            "default_embedding_model": model_settings(
+                roles["embedding"], metrics_dir, is_embedding=True
+            ),
         },
         "input": {"type": "text"},
         "chunking": {
@@ -105,21 +110,21 @@ EXTRACT_WORKFLOWS = [
 ]
 
 
-def render_extract(profile, metrics_dir=None):
+def extract_graph_settings(profile, metrics_dir=None):
     """Return Stage-A settings truncated at finalize_graph."""
-    settings = render(profile, metrics_dir)
+    settings = index_settings(profile, metrics_dir)
     settings["workflows"] = list(EXTRACT_WORKFLOWS)
     return settings
 
 
-def render_downstream(profile, arm_config=None, extract_dir=None, metrics_dir=None):
+def post_extract_settings(profile, arm_config=None, extract_dir=None, metrics_dir=None):
     """Return Stage-B graph-method settings reading a frozen Stage-A graph.
 
-    arm_config overrides are merged over the profile render, with
+    arm_config overrides are merged over the profile settings, with
     cluster_graph merged key-wise; extract_dir points graph_input_storage
     at the Stage-A output directory holding the supplied parquet tables.
     """
-    settings = render(profile, metrics_dir)
+    settings = index_settings(profile, metrics_dir)
     if extract_dir is not None:
         settings["graph_input_storage"] = {"type": "file", "base_dir": str(extract_dir)}
     for key, value in (arm_config or {}).items():
@@ -131,7 +136,7 @@ def render_downstream(profile, arm_config=None, extract_dir=None, metrics_dir=No
 
 
 def main(argv=None):
-    """Render settings.yaml for one corpus project root from a profile."""
+    """Write GraphRAG settings for one corpus project root from a profile."""
     import argparse
     from pathlib import Path
 
@@ -142,7 +147,9 @@ def main(argv=None):
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--cluster-algorithm", default=None)
     parser.add_argument("--metrics-dir", default=None)
-    parser.add_argument("--stage", choices=["full", "extract", "downstream"], default="full")
+    parser.add_argument(
+        "--stage", choices=["full", "extract", "downstream"], default="full"
+    )
     parser.add_argument("--extract-dir", default=None)
     args = parser.parse_args(argv)
 
@@ -150,11 +157,13 @@ def main(argv=None):
     if args.cluster_algorithm:
         profile["indexing"]["cluster_algorithm"] = args.cluster_algorithm
     if args.stage == "extract":
-        settings = render_extract(profile, args.metrics_dir)
+        settings = extract_graph_settings(profile, args.metrics_dir)
     elif args.stage == "downstream":
-        settings = render_downstream(profile, extract_dir=args.extract_dir, metrics_dir=args.metrics_dir)
+        settings = post_extract_settings(
+            profile, extract_dir=args.extract_dir, metrics_dir=args.metrics_dir
+        )
     else:
-        settings = render(profile, args.metrics_dir)
+        settings = index_settings(profile, args.metrics_dir)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(yaml.safe_dump(settings, sort_keys=False))
     print(f"wrote {args.output}")

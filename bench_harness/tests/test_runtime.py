@@ -37,7 +37,7 @@ def test_substitute_recurses_and_keeps_unknown_tokens():
 
 
 def test_tokenized_qwen34b_hash_unchanged():
-    """Token substitution must not change rendered variant hashes."""
+    """Token substitution must not change translated variant hashes."""
     profile = load_profile(PROFILES / "qwen34b.yaml")
     variant = downstream_variant_for(profile, "leiden", "extract-qwen35llama-7b598878")
     assert variant == "leiden-20cf77d9"

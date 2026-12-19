@@ -12,12 +12,12 @@ Storage layout under the work directory:
 
 from bench_harness.graphrag.enqueue import cmd_enqueue, cmd_queue
 from bench_harness.graphrag.stages import (
-    cmd_arm,
-    cmd_extract,
-    cmd_index,
-    cmd_run,
-    cmd_score,
     cmd_status,
+    run_build_communities,
+    run_build_index,
+    run_extract_graph,
+    run_queries,
+    run_score,
 )
 from bench_harness.graphrag.worker import cmd_worker
 
@@ -95,11 +95,11 @@ def main(argv=None):
     """Dispatch an orchestrate subcommand."""
     args = build_parser().parse_args(argv)
     handler = {
-        "index": cmd_index,
-        "extract": cmd_extract,
-        "arm": cmd_arm,
-        "run": cmd_run,
-        "score": cmd_score,
+        "index": run_build_index,
+        "extract": run_extract_graph,
+        "arm": run_build_communities,
+        "run": run_queries,
+        "score": run_score,
         "status": cmd_status,
         "enqueue": cmd_enqueue,
         "queue": cmd_queue,

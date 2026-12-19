@@ -30,6 +30,7 @@ LEGACY_VLLM_COMMAND = (
 )
 LEGACY_VLLM_HEALTH = f"http://{_RUNTIME.bind_host}:8000/v1/models"
 BOOT_GRACE_POLLS = 24
+SIDECAR_STALE_S = 3600
 
 
 def log(message):
@@ -188,9 +189,70 @@ def ensure_worker(profile_path):
     )
 
 
+def _started_ts(value):
+    """Parse an ISO started_at timestamp to epoch seconds, or None."""
+    import datetime
+
+    try:
+        return datetime.datetime.fromisoformat(value).timestamp()
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def stale_sidecars(work, now_ts=None):
+    """Return sidecar paths for running jobs whose progress has stalled."""
+    import time
+    from pathlib import Path
+
+    from bench_harness.common import queue as job_queue
+
+    now = time.time() if now_ts is None else now_ts
+    stale = []
+    for job in job_queue.list_jobs(Path(work))["running"]:
+        if job.get("kind") != "run":
+            continue
+        mode = job.get("params", {}).get("mode", "local")
+        sidecar = Path(work) / "results" / mode / f"{job['corpus']}.sidecar.jsonl"
+        if sidecar.exists():
+            if now - sidecar.stat().st_mtime > SIDECAR_STALE_S:
+                stale.append(sidecar)
+        else:
+            started = _started_ts(job.get("started_at"))
+            if started is not None and now - started > SIDECAR_STALE_S:
+                stale.append(sidecar)
+    return stale
+
+
+def kill_stale_runners(work):
+    """Kill process groups of run jobs whose sidecar progress has stalled."""
+    import signal
+    import subprocess
+
+    stale = stale_sidecars(work)
+    if not stale:
+        return
+    out = subprocess.run(
+        ["ps", "-eo", "pid,pgid,cmd"], capture_output=True, text=True, check=False
+    ).stdout
+    for sidecar in stale:
+        corpus = sidecar.name.removesuffix(".sidecar.jsonl")
+        for line in out.splitlines():
+            parts = line.split(None, 2)
+            if len(parts) != 3 or "run_graphrag.py" not in parts[2]:
+                continue
+            if f"--corpus {corpus}" not in parts[2]:
+                continue
+            try:
+                os.killpg(int(parts[1]), signal.SIGKILL)
+                log(f"killed stalled runner group {parts[1]} for {corpus}")
+            except (ProcessLookupError, PermissionError, ValueError):
+                continue
+
+
 def main():
     """Run one watchdog pass."""
     os.makedirs(f"{WORK}/work/logs", exist_ok=True)
+    kill_stale_runners(f"{WORK}/work")
     profile_path = active_profile_path(f"{WORK}/work")
     ensure_server_for_profile(load_profile(profile_path))
     ensure_worker(profile_path)

@@ -1,4 +1,6 @@
+import datetime
 import json
+import os
 
 from bench_harness.common import watchdog
 from bench_harness.common.served_metrics import (
@@ -11,6 +13,44 @@ from bench_harness.common.watchdog import (
     desired_server,
     ensure_server_for_profile,
 )
+
+
+def test_stale_sidecars_old_mtime(tmp_path):
+    """A running job whose sidecar stopped advancing is reported stale."""
+    write_job(
+        tmp_path,
+        "running",
+        "run-Novel-X-global",
+        "qwen34b",
+        kind="run",
+        params={"mode": "global"},
+    )
+    sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text("{}\n")
+    now = 1_700_000_000.0
+    os.utime(sidecar, (now - 7200, now - 7200))
+    assert watchdog.stale_sidecars(tmp_path, now_ts=now) == [sidecar]
+    os.utime(sidecar, (now, now))
+    assert watchdog.stale_sidecars(tmp_path, now_ts=now) == []
+
+
+def test_stale_sidecars_missing_sidecar_old_start(tmp_path):
+    """A running job with no sidecar and an old start time is stale."""
+    started = datetime.datetime.fromtimestamp(
+        1_700_000_000 - 7200, datetime.UTC
+    ).isoformat()
+    write_job(
+        tmp_path,
+        "running",
+        "run-Novel-X-local",
+        "qwen34b",
+        kind="run",
+        params={"mode": "local"},
+        started_at=started,
+    )
+    stale = watchdog.stale_sidecars(tmp_path, now_ts=1_700_000_000.0)
+    assert [p.name for p in stale] == ["Novel-X.sidecar.jsonl"]
 
 
 def test_desired_server_from_serve_block():

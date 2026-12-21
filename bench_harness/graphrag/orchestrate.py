@@ -15,7 +15,8 @@ from bench_harness.graphrag.build_stages import (
     run_build_index,
     run_extract_graph,
 )
-from bench_harness.graphrag.enqueue import cmd_enqueue, cmd_queue
+from bench_harness.graphrag.enqueue import cmd_enqueue
+from bench_harness.graphrag.queue_cli import cmd_queue
 from bench_harness.graphrag.stages import (
     cmd_status,
     run_queries,
@@ -92,8 +93,31 @@ def build_parser():
     enqueue_p.add_argument("--timeout", type=int, default=300)
     enqueue_p.add_argument("--max-concurrent", type=int, default=16)
     queue_p = sub.add_parser("queue")
-    queue_p.add_argument("queue_action", choices=["list", "cancel", "retry"])
+    queue_p.add_argument(
+        "queue_action",
+        nargs="?",
+        default="list",
+        choices=["list", "update", "delete", "retry", "cancel"],
+    )
     queue_p.add_argument("job_id", nargs="?", default=None)
+    queue_p.add_argument("--kind", default=None)
+    queue_p.add_argument("--contains", default=None)
+    queue_p.add_argument(
+        "--state",
+        choices=["pending", "running", "done", "failed", "cancelled"],
+        default=None,
+    )
+    queue_p.add_argument("--all", action="store_true")
+    queue_p.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
+    queue_p.add_argument("--ids", action="store_true")
+    queue_p.add_argument("--blocked", action="store_true")
+    queue_actions = queue_p.add_mutually_exclusive_group()
+    queue_actions.add_argument("--retry", action="store_true")
+    queue_actions.add_argument("--cancel", action="store_true")
+    queue_p.add_argument("--keep-attempts", action="store_true")
+    queue_p.add_argument("--priority", type=int, default=None)
+    queue_p.add_argument("--param", action="append", default=None)
+    queue_p.add_argument("--drop-dep-prefix", action="append", default=None)
     worker_p = sub.add_parser("worker")
     worker_p.add_argument("--poll-seconds", type=int, default=15)
     status_p = sub.add_parser("status")

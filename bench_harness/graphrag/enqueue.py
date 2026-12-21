@@ -1,4 +1,4 @@
-"""Job enqueueing and queue operations for the Bench harness."""
+"""Job enqueueing for the Bench harness."""
 
 from bench_harness.graphrag.support import corpus_names, load_profile
 from bench_harness.graphrag.variants import (
@@ -264,33 +264,9 @@ def cmd_enqueue(args):
                     },
                 )
             ]
-    created = sum(1 for job in jobs if job_queue.enqueue(args.work, job))
-    print(f"enqueued {created} new jobs ({len(jobs) - created} already present)")
-
-
-def cmd_queue(args):
-    """List queue states, cancel a pending job, or retry a finished job."""
-    from bench_harness.common import queue as job_queue
-
-    if args.queue_action == "cancel":
-        print(
-            "cancelled"
-            if job_queue.cancel(args.work, args.job_id)
-            else "not pending (no change)"
-        )
-        return
-    if args.queue_action == "retry":
-        print(
-            "retried"
-            if job_queue.retry(args.work, args.job_id)
-            else "not done/failed (no change)"
-        )
-        return
-    grouped = job_queue.list_jobs(args.work)
-    for state in ("running", "pending", "done", "failed"):
-        print(f"[{state}] {len(grouped[state])}")
-        for job in grouped[state]:
-            deps = ",".join(job.get("depends_on", [])) or "-"
-            print(
-                f"  {job['id']} pri={job.get('priority')} deps={deps} attempts={job.get('attempts', 0)}"
-            )
+    statuses = [job_queue.enqueue(args.work, job) for job in jobs]
+    print(
+        f"enqueued {statuses.count('created')} new jobs "
+        f"({statuses.count('skipped')} already present, "
+        f"{statuses.count('replaced-cancelled')} replaced-cancelled)"
+    )

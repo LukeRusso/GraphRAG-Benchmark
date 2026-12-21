@@ -42,8 +42,8 @@ Usage: bench.sh <command> [args]
   enqueue [--profile=PATH] [--arm=leiden] [--only=CORPUS] [--judge-label=L] [--dry-run]
       Queue extract_graph/build_communities/query/score DAG (priorities 100/50/40/40/30/30,
       judge taken from the profile's reader role).
-  queue list | cancel <job-id> | retry <job-id>
-      Queue operations.
+  queue list|update|delete [JOB_ID] [--kind K] [--contains S] [--state S] [--all] [--dry-run]
+      Queue operations (legacy: queue cancel|retry <job-id>).
   status
       Queue states, watchdog tail, GPU summary.
   smoke [--corpus=Novel-4128] [--timeout-minutes=N]

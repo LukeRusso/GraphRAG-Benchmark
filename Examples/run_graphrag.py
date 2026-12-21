@@ -67,7 +67,7 @@ def response_text(response):
 
 
 async def run_question(mode, config, tables, question, community_level, response_type):
-    """Answer one question; return (response, context_data, attribution_mode, contributing)."""
+    """Answer one question, returning response/context/mode/contributing/metrics."""
     from graphrag.api.query import basic_search, global_search, local_search
 
     if mode == "local":
@@ -83,13 +83,14 @@ async def run_question(mode, config, tables, question, community_level, response
             response_type=response_type,
             query=question,
         )
-        return response, context_data, None, None
+        return response, context_data, None, None, None
     if mode == "global":
         (
             response,
             context_data,
             contributing_context_data,
             attribution_mode,
+            metrics,
         ) = await global_search(
             config=config,
             entities=tables["entities"],
@@ -100,15 +101,22 @@ async def run_question(mode, config, tables, question, community_level, response
             response_type=response_type,
             query=question,
             return_contributing=True,
+            return_metrics=True,
         )
-        return response, context_data, attribution_mode, contributing_context_data
+        return (
+            response,
+            context_data,
+            attribution_mode,
+            contributing_context_data,
+            metrics,
+        )
     response, context_data = await basic_search(
         config=config,
         text_units=tables["text_units"],
         response_type=response_type,
         query=question,
     )
-    return response, context_data, None, None
+    return response, context_data, None, None, None
 
 
 async def main_async(args):
@@ -146,29 +154,34 @@ async def main_async(args):
         """Answer one question under the concurrency semaphore and record it."""
         async with semaphore:
             started = time.time()
-            try:
-                (
-                    response,
-                    context_data,
-                    attribution_mode,
-                    contributing_context_data,
-                ) = await asyncio.wait_for(
-                    run_question(
-                        args.mode,
-                        config,
-                        tables,
-                        question["question"],
-                        args.community_level,
-                        args.response_type,
-                    ),
-                    timeout=args.question_timeout,
-                )
-            except TimeoutError:
-                print(
-                    f"question {question['id']} timed out after {args.question_timeout}s",
-                    flush=True,
-                )
-                raise
+            for attempt in range(2):
+                try:
+                    (
+                        response,
+                        context_data,
+                        attribution_mode,
+                        contributing_context_data,
+                        metrics,
+                    ) = await asyncio.wait_for(
+                        run_question(
+                            args.mode,
+                            config,
+                            tables,
+                            question["question"],
+                            args.community_level,
+                            args.response_type,
+                        ),
+                        timeout=args.question_timeout,
+                    )
+                    break
+                except TimeoutError:
+                    if attempt == 0:
+                        print(
+                            f"question {question['id']} timed out after {args.question_timeout}s; retrying",
+                            flush=True,
+                        )
+                        continue
+                    raise
             pieces, ids = render_context(
                 contributing_context_data
                 if contributing_context_data is not None
@@ -188,6 +201,11 @@ async def main_async(args):
                 "context_ids": ids,
                 "attribution_mode": effective_attribution_mode,
             }
+            if metrics is not None:
+                sidecar_record["prompt_tokens"] = metrics["prompt_tokens"]
+                sidecar_record["output_tokens"] = metrics["output_tokens"]
+                sidecar_record["llm_calls"] = metrics["llm_calls"]
+                sidecar_record["phase_elapsed_s"] = metrics["phase_elapsed_s"]
             async with write_lock:
                 sidecar.write(json.dumps(sidecar_record) + "\n")
                 sidecar.flush()
@@ -205,8 +223,22 @@ async def main_async(args):
             }
 
     pending = [q for q in questions if q["id"] not in done]
-    results = await asyncio.gather(*(answer(q) for q in pending))
+    gathered = await asyncio.gather(
+        *(answer(q) for q in pending), return_exceptions=True
+    )
     sidecar.close()
+
+    results = []
+    failures = 0
+    for failed_question, result in zip(pending, gathered, strict=True):
+        if isinstance(result, BaseException):
+            failures += 1
+            print(
+                f"question {failed_question['id']} failed: {type(result).__name__}: {result}",
+                flush=True,
+            )
+        else:
+            results.append(result)
 
     all_records = {}
     for line in args.sidecar.read_text().splitlines():
@@ -225,6 +257,8 @@ async def main_async(args):
     args.results.parent.mkdir(parents=True, exist_ok=True)
     args.results.write_text(json.dumps(final, indent=2, ensure_ascii=False))
     print(f"wrote {len(final)} results to {args.results}")
+    if failures:
+        raise SystemExit(1)
 
 
 def main(argv=None):

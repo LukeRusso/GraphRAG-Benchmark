@@ -56,13 +56,29 @@ def dummy_tables():
     }
 
 
-def fake_global_search(calls, contributing, attribution_mode):
-    """Return a fake global_search producing the contract 4-tuple."""
+def sample_metrics():
+    """Return fixed per-phase metrics for the fake global search."""
+    return {
+        "prompt_tokens": {"build_context": 10, "map": 20, "reduce": 30},
+        "output_tokens": {"build_context": 1, "map": 2, "reduce": 3},
+        "llm_calls": {"build_context": 1, "map": 2, "reduce": 1},
+        "phase_elapsed_s": {"build_context": 0.1, "map": 0.2, "reduce": 0.3},
+    }
+
+
+def fake_global_search(calls, contributing, attribution_mode, metrics=None):
+    """Return a fake global_search producing the contract 5-tuple."""
 
     async def search(**kwargs):
-        """Record the call and return the fake 4-tuple."""
+        """Record the call and return the fake 5-tuple."""
         calls.append(kwargs)
-        return "fake answer", full_context(), contributing, attribution_mode
+        return (
+            "fake answer",
+            full_context(),
+            contributing,
+            attribution_mode,
+            sample_metrics() if metrics is None else metrics,
+        )
 
     return search
 
@@ -112,8 +128,64 @@ def run_main_async(tmp_path, monkeypatch, module, mode, search_name, fake):
     return results, sidecar_records
 
 
+def run_main_async_multi(
+    tmp_path, monkeypatch, module, questions, mode, search_name, fake, timeout
+):
+    """Drive main_async for many questions, returning exit code and records."""
+    root = tmp_path / "root"
+    root.mkdir(exist_ok=True)
+    questions_file = tmp_path / "questions.json"
+    questions_file.write_text(json.dumps(questions))
+    args = SimpleNamespace(
+        root=root,
+        corpus="CorpusX",
+        questions_file=questions_file,
+        mode=mode,
+        community_level=2,
+        response_type="multiple paragraphs",
+        max_questions=None,
+        concurrency=1,
+        question_timeout=timeout,
+        results=tmp_path / "results.json",
+        sidecar=tmp_path / "sidecar.jsonl",
+    )
+    monkeypatch.setattr(module, "load_snapshot", lambda output_dir: dummy_tables())
+    monkeypatch.setattr(
+        "graphrag.config.load_config.load_config", lambda root: object()
+    )
+    monkeypatch.setattr(f"graphrag.api.query.{search_name}", fake)
+    exit_code = None
+    try:
+        asyncio.run(module.main_async(args))
+    except SystemExit as exc:
+        exit_code = exc.code
+    results = json.loads(args.results.read_text()) if args.results.exists() else []
+    sidecar_records = (
+        [
+            json.loads(line)
+            for line in args.sidecar.read_text().splitlines()
+            if line.strip()
+        ]
+        if args.sidecar.exists()
+        else []
+    )
+    return exit_code, results, sidecar_records
+
+
+def make_question(question_id, text):
+    """Return one Bench question record."""
+    return {
+        "id": question_id,
+        "question": text,
+        "source": "CorpusX",
+        "answer": "Beta",
+        "evidence": ["beta text"],
+        "question_type": "factoid",
+    }
+
+
 def test_run_question_global_returns_contributing_attribution(monkeypatch):
-    """Global mode unpacks the 4-tuple and propagates mode and contributing frames."""
+    """Global mode unpacks the 5-tuple and propagates mode, contributing, metrics."""
     module = load_runner()
     calls = []
     contributing = contributing_context()
@@ -121,12 +193,14 @@ def test_run_question_global_returns_contributing_attribution(monkeypatch):
         "graphrag.api.query.global_search",
         fake_global_search(calls, contributing, "cited"),
     )
-    response, context_data, attribution_mode, contributing_data = asyncio.run(
+    response, context_data, attribution_mode, contributing_data, metrics = asyncio.run(
         module.run_question(
             "global", object(), dummy_tables(), "Who?", 2, "multiple paragraphs"
         )
     )
     assert calls[0]["return_contributing"] is True
+    assert calls[0]["return_metrics"] is True
+    assert metrics == sample_metrics()
     assert response == "fake answer"
     assert attribution_mode == "cited"
     assert contributing_data is contributing
@@ -146,12 +220,14 @@ def test_run_question_global_fallback_when_contributing_is_none(monkeypatch):
         "graphrag.api.query.global_search",
         fake_global_search(calls, None, "all"),
     )
-    response, context_data, attribution_mode, contributing_data = asyncio.run(
+    response, context_data, attribution_mode, contributing_data, metrics = asyncio.run(
         module.run_question(
             "global", object(), dummy_tables(), "Who?", 2, "multiple paragraphs"
         )
     )
     assert calls[0]["return_contributing"] is True
+    assert calls[0]["return_metrics"] is True
+    assert metrics == sample_metrics()
     assert response == "fake answer"
     assert attribution_mode == "all"
     assert contributing_data is None
@@ -180,14 +256,14 @@ def test_run_question_local_and_basic_return_no_attribution(monkeypatch):
         )
     )
     assert local_result[0] == "local answer"
-    assert local_result[2:] == (None, None)
+    assert local_result[2:] == (None, None, None)
     basic_result = asyncio.run(
         module.run_question(
             "basic", object(), dummy_tables(), "Who?", 2, "multiple paragraphs"
         )
     )
     assert basic_result[0] == "basic answer"
-    assert basic_result[2:] == (None, None)
+    assert basic_result[2:] == (None, None, None)
 
 
 def test_main_async_global_records_come_from_contributing_frames(tmp_path, monkeypatch):
@@ -203,10 +279,19 @@ def test_main_async_global_records_come_from_contributing_frames(tmp_path, monke
         fake_global_search(calls, contributing_context(), "cited"),
     )
     assert calls[0]["return_contributing"] is True
+    assert calls[0]["return_metrics"] is True
     assert results[0]["context"] == ["[reports] title: Beta | text: beta text"]
     assert results[0]["attribution_mode"] == "cited"
     assert results[0]["generated_answer"] == "fake answer"
+    assert "prompt_tokens" not in results[0]
+    assert "output_tokens" not in results[0]
+    assert "llm_calls" not in results[0]
+    assert "phase_elapsed_s" not in results[0]
     sidecar = sidecar_records[0]
+    assert sidecar["prompt_tokens"] == sample_metrics()["prompt_tokens"]
+    assert sidecar["output_tokens"] == sample_metrics()["output_tokens"]
+    assert sidecar["llm_calls"] == sample_metrics()["llm_calls"]
+    assert sidecar["phase_elapsed_s"] == sample_metrics()["phase_elapsed_s"]
     assert sidecar["context_ids"] == {"reports": ["2"]}
     assert sidecar["context_pieces"] == 1
     assert sidecar["attribution_mode"] == "cited"
@@ -251,3 +336,122 @@ def test_main_async_local_records_attribution_all(tmp_path, monkeypatch):
     assert results[0]["attribution_mode"] == "all"
     assert sidecar_records[0]["context_ids"] == {"reports": ["1", "2"]}
     assert sidecar_records[0]["attribution_mode"] == "all"
+    assert set(sidecar_records[0]) == {
+        "id",
+        "mode",
+        "elapsed_s",
+        "context_pieces",
+        "context_chars",
+        "context_ids",
+        "attribution_mode",
+    }
+
+
+def test_main_async_timeout_then_success_retries_once(tmp_path, monkeypatch):
+    """A first timeout is retried in place and then succeeds."""
+    calls = []
+
+    async def flaky_search(**kwargs):
+        """Sleep past the timeout on the first call, then succeed."""
+        calls.append(kwargs)
+        if len(calls) == 1:
+            await asyncio.sleep(5)
+        return (
+            "fake answer",
+            full_context(),
+            contributing_context(),
+            "cited",
+            sample_metrics(),
+        )
+
+    module = load_runner()
+    exit_code, results, sidecar_records = run_main_async_multi(
+        tmp_path,
+        monkeypatch,
+        module,
+        [make_question("q1", "Who?")],
+        "global",
+        "global_search",
+        flaky_search,
+        timeout=0.05,
+    )
+    assert exit_code is None
+    assert len(calls) == 2
+    assert [r["id"] for r in results] == ["q1"]
+    assert [r["id"] for r in sidecar_records] == ["q1"]
+    assert sidecar_records[0]["prompt_tokens"] == sample_metrics()["prompt_tokens"]
+    assert sidecar_records[0]["phase_elapsed_s"] == sample_metrics()["phase_elapsed_s"]
+
+
+def test_main_async_permanent_timeout_writes_partial_and_exits_nonzero(
+    tmp_path, monkeypatch
+):
+    """Second timeout records failure, writes successes, exits 1."""
+    calls = []
+
+    async def search(**kwargs):
+        """Hang for the bad question and succeed otherwise."""
+        calls.append(kwargs["query"])
+        if kwargs["query"] == "Bad?":
+            await asyncio.sleep(5)
+        return (
+            "fake answer",
+            full_context(),
+            contributing_context(),
+            "cited",
+            sample_metrics(),
+        )
+
+    module = load_runner()
+    questions = [make_question("q1", "Who?"), make_question("q2", "Bad?")]
+    exit_code, results, sidecar_records = run_main_async_multi(
+        tmp_path,
+        monkeypatch,
+        module,
+        questions,
+        "global",
+        "global_search",
+        search,
+        timeout=0.05,
+    )
+    assert exit_code == 1
+    assert calls.count("Bad?") == 2
+    assert [r["id"] for r in results] == ["q1"]
+    assert [r["id"] for r in sidecar_records] == ["q1"]
+    assert [r["id"] for r in sidecar_records] == [r["id"] for r in results]
+    assert sidecar_records[0]["llm_calls"] == sample_metrics()["llm_calls"]
+
+
+def test_main_async_other_exception_writes_partial_without_retry(tmp_path, monkeypatch):
+    """A non-timeout exception is not retried and still writes partial results."""
+    calls = []
+
+    async def search(**kwargs):
+        """Raise for the bad question and succeed otherwise."""
+        calls.append(kwargs["query"])
+        if kwargs["query"] == "Bad?":
+            raise RuntimeError("boom")
+        return (
+            "fake answer",
+            full_context(),
+            contributing_context(),
+            "cited",
+            sample_metrics(),
+        )
+
+    module = load_runner()
+    questions = [make_question("q1", "Who?"), make_question("q2", "Bad?")]
+    exit_code, results, sidecar_records = run_main_async_multi(
+        tmp_path,
+        monkeypatch,
+        module,
+        questions,
+        "global",
+        "global_search",
+        search,
+        timeout=30,
+    )
+    assert exit_code == 1
+    assert calls.count("Bad?") == 1
+    assert [r["id"] for r in results] == ["q1"]
+    assert [r["id"] for r in sidecar_records] == [r["id"] for r in results]

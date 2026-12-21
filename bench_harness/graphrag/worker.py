@@ -1,5 +1,6 @@
 """Queue worker for the Bench harness."""
 
+from bench_harness.common.gpu_sampler import start_sampler, stop_sampler
 from bench_harness.common.runtime import load_runtime
 
 
@@ -110,8 +111,13 @@ def execute_job(args, job):
         timeout_s = 43200
     log_path = args.work / "logs" / f"job-{job['id']}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    gpu_path = args.work / "logs" / f"gpu-{job['id']}.csv"
     with log_path.open("a") as log:
-        return _run_timed(cmd, args.bench_root, log, None, timeout_s)
+        sampler = start_sampler(gpu_path)
+        try:
+            return _run_timed(cmd, args.bench_root, log, None, timeout_s)
+        finally:
+            stop_sampler(sampler)
 
 
 def cmd_worker(args):

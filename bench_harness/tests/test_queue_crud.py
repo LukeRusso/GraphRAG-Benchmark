@@ -195,6 +195,114 @@ def test_retry_pending_is_skipped(tmp_path, capsys):
     assert path.read_text() == before
 
 
+def test_cancel_by_kind_default_scope_skips_done_and_failed(tmp_path, capsys):
+    """Cancel by kind without --state only touches pending and running jobs."""
+    write_job(tmp_path, "pending", job_dict("query-pending"))
+    write_job(tmp_path, "running", job_dict("query-running", attempts=2))
+    write_job(tmp_path, "done", job_dict("query-done"))
+    write_job(tmp_path, "failed", job_dict("query-failed"))
+    run_queue(tmp_path, "update", "--cancel", "--kind", "query")
+    out = capsys.readouterr().out
+    assert "matched 2 job(s)" in out
+    assert "query-pending: cancelled" in out
+    assert "query-running: cancelled" in out
+    assert "query-done" not in out
+    assert "query-failed" not in out
+    assert read_job(tmp_path, "cancelled", "query-pending")["cancelled_at"]
+    assert read_job(tmp_path, "cancelled", "query-running")["attempts"] == 2
+    assert (queue_dirs(tmp_path)["done"] / "query-done.json").exists()
+    assert (queue_dirs(tmp_path)["failed"] / "query-failed.json").exists()
+
+
+def test_retry_by_kind_default_scope_reaches_terminal_and_running(tmp_path, capsys):
+    """Retry by kind without --state reaches done/failed/cancelled/running, not pending."""
+    for state in ("done", "failed", "cancelled", "running"):
+        write_job(tmp_path, state, job_dict(f"query-{state}", attempts=3))
+    pending = write_job(tmp_path, "pending", job_dict("query-pending", attempts=1))
+    before = pending.read_text()
+    run_queue(tmp_path, "update", "--retry", "--kind", "query")
+    out = capsys.readouterr().out
+    assert "matched 4 job(s)" in out
+    assert "query-pending" not in out
+    for state in ("done", "failed", "cancelled", "running"):
+        assert f"query-{state}: retried" in out
+        assert read_job(tmp_path, "pending", f"query-{state}")["attempts"] == 0
+    assert pending.read_text() == before
+
+
+def test_delete_by_kind_default_scope_keeps_pending(tmp_path, capsys):
+    """Delete by kind without --state keeps pending; --state pending purges it."""
+    write_job(tmp_path, "pending", job_dict("query-pending"))
+    write_job(tmp_path, "running", job_dict("query-running"))
+    write_job(tmp_path, "done", job_dict("query-done"))
+    write_job(tmp_path, "failed", job_dict("query-failed"))
+    write_job(tmp_path, "cancelled", job_dict("query-cancelled"))
+    run_queue(tmp_path, "delete", "--kind", "query")
+    out = capsys.readouterr().out
+    assert "matched 3 job(s)" in out
+    assert (queue_dirs(tmp_path)["pending"] / "query-pending.json").exists()
+    assert (queue_dirs(tmp_path)["running"] / "query-running.json").exists()
+    for state in ("done", "failed", "cancelled"):
+        assert not (queue_dirs(tmp_path)[state] / f"query-{state}.json").exists()
+    run_queue(tmp_path, "delete", "--kind", "query", "--state", "pending")
+    out = capsys.readouterr().out
+    assert "matched 1 job(s)" in out
+    assert "query-pending: deleted" in out
+    assert not (queue_dirs(tmp_path)["pending"] / "query-pending.json").exists()
+    assert (queue_dirs(tmp_path)["running"] / "query-running.json").exists()
+
+
+def test_explicit_state_overrides_cancel_default(tmp_path, capsys):
+    """Cancel with --state done cancels done jobs and spares pending ones."""
+    write_job(tmp_path, "done", job_dict("query-done"))
+    write_job(tmp_path, "pending", job_dict("query-pending"))
+    run_queue(tmp_path, "update", "--cancel", "--kind", "query", "--state", "done")
+    out = capsys.readouterr().out
+    assert "matched 1 job(s)" in out
+    assert "query-done: cancelled" in out
+    assert (queue_dirs(tmp_path)["pending"] / "query-pending.json").exists()
+
+
+def test_explicit_state_overrides_retry_default(tmp_path, capsys):
+    """Retry with --state pending matches only pending jobs and spares done ones."""
+    pending = write_job(tmp_path, "pending", job_dict("query-pending", attempts=1))
+    before = pending.read_text()
+    write_job(tmp_path, "done", job_dict("query-done", attempts=3))
+    run_queue(tmp_path, "update", "--retry", "--kind", "query", "--state", "pending")
+    out = capsys.readouterr().out
+    assert "matched 1 job(s)" in out
+    assert "query-pending: skipped(pending)" in out
+    assert pending.read_text() == before
+    assert (queue_dirs(tmp_path)["done"] / "query-done.json").exists()
+
+
+def test_setter_default_scope_and_explicit_state_override(tmp_path, capsys):
+    """Setters default to pending/running; --state done retargets them."""
+    write_job(tmp_path, "pending", job_dict("query-pending", priority=10))
+    write_job(tmp_path, "running", job_dict("query-running", priority=10))
+    write_job(tmp_path, "done", job_dict("query-done", priority=10))
+    run_queue(tmp_path, "update", "--priority", "99", "--kind", "query")
+    out = capsys.readouterr().out
+    assert "matched 2 job(s)" in out
+    assert read_job(tmp_path, "pending", "query-pending")["priority"] == 99
+    assert read_job(tmp_path, "running", "query-running")["priority"] == 99
+    assert read_job(tmp_path, "done", "query-done")["priority"] == 10
+    run_queue(
+        tmp_path,
+        "update",
+        "--priority",
+        "7",
+        "--kind",
+        "query",
+        "--state",
+        "done",
+    )
+    out = capsys.readouterr().out
+    assert "matched 1 job(s)" in out
+    assert read_job(tmp_path, "done", "query-done")["priority"] == 7
+    assert read_job(tmp_path, "pending", "query-pending")["priority"] == 99
+
+
 def test_setters_priority_and_params(tmp_path, capsys):
     """--priority and --param setters apply with JSON-parsed values."""
     write_job(tmp_path, "pending", job_dict("arm-a", kind="build_communities"))
@@ -273,11 +381,11 @@ def test_delete_purge_bulk_and_dry_run(tmp_path, capsys):
     write_job(tmp_path, "pending", job_dict("query-a"))
     write_job(tmp_path, "done", job_dict("query-b"))
     write_job(tmp_path, "pending", job_dict("score-a", kind="score"))
-    run_queue(tmp_path, "delete", "--kind", "query", "--dry-run")
+    run_queue(tmp_path, "delete", "--kind", "query", "--dry-run", "--all")
     out = capsys.readouterr().out
     assert "query-a: would-delete" in out
     assert (queue_dirs(tmp_path)["pending"] / "query-a.json").exists()
-    run_queue(tmp_path, "delete", "--kind", "query")
+    run_queue(tmp_path, "delete", "--kind", "query", "--all")
     out = capsys.readouterr().out
     assert "matched 2 job(s)" in out
     assert not (queue_dirs(tmp_path)["pending"] / "query-a.json").exists()

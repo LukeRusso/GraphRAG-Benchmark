@@ -79,11 +79,9 @@ def ready_jobs(work):
     )
 
 
-def jobs_matching(work, states=None, kind=None, contains=None, job_id=None):
+def jobs_matching(work, states, kind=None, contains=None, job_id=None):
     """Return (state, job) pairs matching every given selector."""
-    if states is None:
-        states = STATES
-    elif isinstance(states, str):
+    if isinstance(states, str):
         states = (states,)
     grouped = list_jobs(work)
     matched = []

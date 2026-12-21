@@ -1,14 +1,31 @@
 """Queue CLI: list, update, and delete jobs selected from the shared queue."""
 
 
-def selector_kwargs(args):
+def selector_kwargs(args, states):
     """Collect the shared selector filters from parsed arguments."""
     return {
-        "states": [args.state] if getattr(args, "state", None) else None,
+        "states": states,
         "kind": getattr(args, "kind", None),
         "contains": getattr(args, "contains", None),
         "job_id": getattr(args, "job_id", None),
     }
+
+
+def resolve_states(args, verb, retry):
+    """Resolve the state scope for a queue invocation."""
+    from bench_harness.common import queue as job_queue
+
+    if getattr(args, "job_id", None):
+        return job_queue.STATES
+    if getattr(args, "state", None):
+        return (args.state,)
+    if getattr(args, "all", False) or verb == "list":
+        return job_queue.STATES
+    if verb == "delete":
+        return ("cancelled", "failed", "done")
+    if retry:
+        return ("done", "failed", "cancelled", "running")
+    return ("pending", "running")
 
 
 def has_selector(args):
@@ -240,12 +257,14 @@ def cmd_queue(args):
     verb = "update" if action in ("update", "retry", "cancel") else action
     if verb in ("update", "delete"):
         require_selector(args, verb)
-    matched = job_queue.jobs_matching(args.work, **selector_kwargs(args))
+    param_plan = parse_param_plan(args) if verb == "update" else []
+    if verb == "update":
+        validate_update(args, retry, cancel, param_plan)
+    states = resolve_states(args, verb, retry)
+    matched = job_queue.jobs_matching(args.work, **selector_kwargs(args, states))
     if verb == "list":
         run_list(args, matched)
     elif verb == "delete":
         run_delete(args, matched)
     else:
-        param_plan = parse_param_plan(args)
-        validate_update(args, retry, cancel, param_plan)
         run_update(args, matched, retry, cancel, param_plan)

@@ -30,6 +30,7 @@ BENCH_ROOT="$(read_key bench_root)"
 PY="$(read_key python)"
 BENCH_PY="$(read_key bench_python)"
 PROFILE="${BENCH_PROFILE:-$REPO_ROOT/bench_harness/graphrag/profiles/qwen34b.yaml}"
+EXTRACT_PROFILE="${BENCH_EXTRACT_PROFILE:-$REPO_ROOT/bench_harness/graphrag/profiles/qwen35llama.yaml}"
 
 usage() {
   cat <<'EOF'
@@ -39,9 +40,10 @@ Usage: bench.sh <command> [args]
       Create work dirs and prepare corpus inputs (see deploy/setup.sh).
   preflight [--profile NAME]... [--require-server]
       Verify runtime, venvs, models, datasets, GPU, disk, settings. Exit 1 on FAIL.
-  enqueue [--profile=PATH] [--arm=leiden] [--only=CORPUS] [--judge-label=L] [--dry-run]
+  enqueue [--profile=PATH] [--extract-profile=PATH] [--arm=leiden] [--only=CORPUS] [--judge-label=L] [--dry-run]
       Queue extract_graph/build_communities/query/score DAG (priorities 100/50/40/40/30/30,
-      judge taken from the profile's reader role).
+      judge taken from the profile's reader role; extract_graph uses --extract-profile
+      (default bench_harness/graphrag/profiles/qwen35llama.yaml), other kinds use --profile).
   queue list|update|delete [JOB_ID] [--kind K] [--contains S] [--state S] [--all] [--dry-run]
       Queue operations (legacy: queue cancel|retry <job-id>).
   status
@@ -71,13 +73,15 @@ cmd_enqueue() {
     case "$1" in
       --dry-run) dry=1; shift ;;
       --profile=*) PROFILE="${1#--profile=}" ; shift ;;
+      --extract-profile=*) EXTRACT_PROFILE="${1#--extract-profile=}" ; shift ;;
       --arm=*) arm="${1#--arm=}" ; shift ;;
       --only=*) only="${1#--only=}" ; shift ;;
       --judge-label=*) judge_label="${1#--judge-label=}" ; shift ;;
-      --profile | --arm | --only | --judge-label)
+      --profile | --extract-profile | --arm | --only | --judge-label)
         [ $# -ge 2 ] || { echo "enqueue: $1 needs a value" >&2; return 2; }
         case "$1" in
           --profile) PROFILE="$2" ;;
+          --extract-profile) EXTRACT_PROFILE="$2" ;;
           --arm) arm="$2" ;;
           --only) only="$2" ;;
           --judge-label) judge_label="$2" ;;
@@ -111,7 +115,7 @@ print(' '.join(c['corpus_name'] for c in json.loads(Path('$WORK/manifests/corpus
   }
   local c
   for c in $corpora; do
-    run_cmd orch --profile "$PROFILE" enqueue extract_graph --only "$c" --priority 100
+    run_cmd orch --profile "$EXTRACT_PROFILE" enqueue extract_graph --only "$c" --priority 100
     run_cmd orch --profile "$PROFILE" enqueue build_communities --arm "$arm" --only "$c" --priority 50
     run_cmd orch --profile "$PROFILE" enqueue query --mode local --arm "$arm" --only "$c" --priority 40
     run_cmd orch --profile "$PROFILE" enqueue query --mode global --arm "$arm" --only "$c" --priority 40

@@ -45,10 +45,9 @@ def run_driver(bench_root, python, module, args, results_file, output_file, extr
         str(output_file),
         *extra,
     ]
-    if module == "Evaluation.generation_eval":
-        cmd += ["--timeout", str(args.timeout)]
-        if args.raw_log:
-            cmd += ["--raw_log", str(args.raw_log)]
+    cmd += ["--timeout", str(args.timeout)]
+    if module == "Evaluation.generation_eval" and args.raw_log:
+        cmd += ["--raw_log", str(args.raw_log)]
     cmd += ["--base_url", args.base_url, "--max_concurrent", str(args.max_concurrent)]
     subprocess.run(cmd, cwd=bench_root, check=True)
     return json.loads(output_file.read_text())

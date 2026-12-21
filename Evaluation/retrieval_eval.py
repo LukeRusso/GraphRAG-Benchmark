@@ -141,7 +141,7 @@ async def main(args: argparse.Namespace):
             api_key=SecretStr(api_key),
             temperature=0.0,
             max_retries=3,
-            timeout=30,
+            timeout=args.timeout,
             model_kwargs={
                 "top_p": 1,
                 "seed": SEED,
@@ -308,6 +308,7 @@ if __name__ == "__main__":
         default=16,
         help="Maximum concurrent samples to evaluate"
     )
+    parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument(
         "--detailed_output",
         action="store_true",

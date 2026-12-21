@@ -241,7 +241,7 @@ def main(argv=None):
     parser.add_argument("--response-type", default="multiple paragraphs")
     parser.add_argument("--max-questions", type=int, default=None)
     parser.add_argument("--concurrency", type=int, default=8)
-    parser.add_argument("--question-timeout", type=float, default=1800)
+    parser.add_argument("--question-timeout", type=float, default=7200)
     parser.add_argument("--results", required=True, type=Path)
     parser.add_argument("--sidecar", required=True, type=Path)
     args = parser.parse_args(argv)

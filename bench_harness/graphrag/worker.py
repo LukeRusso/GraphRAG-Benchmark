@@ -107,7 +107,7 @@ def execute_job(args, job):
         ]
         if params.get("arm"):
             cmd += ["--arm", params["arm"]]
-        timeout_s = 7200
+        timeout_s = 43200
     log_path = args.work / "logs" / f"job-{job['id']}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a") as log:

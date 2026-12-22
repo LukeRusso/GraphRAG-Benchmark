@@ -559,3 +559,82 @@ def test_backfill_synthesises_done_query_job_from_arm_linkage(tmp_path):
     assert again["job_finished_written"] == 0
     after = sorted(path.name for path in records.records_dir(tmp_path).glob("*.json"))
     assert after == before
+
+
+def test_backfill_manifest_linkage_disambiguates_two_arm_dirs(tmp_path):
+    """Legacy arm manifest linkage resolves a done job despite hash ambiguity."""
+    module = load_backfill_module()
+    corpus = "Novel-X"
+    legacy_variant = "leiden-legacy1234"
+    spike_variant = "leiden-spike5678"
+    profile = good_profile()
+    manifests = tmp_path / "manifests"
+    manifests.mkdir()
+    for variant, manifest_name, stage in (
+        (legacy_variant, f"arm-{corpus}-leiden-legacy1234.json", "arm"),
+        (
+            spike_variant,
+            f"build_communities-{corpus}-{spike_variant}.json",
+            "build_communities",
+        ),
+    ):
+        arm_dir = tmp_path / "indexes" / corpus / variant
+        arm_dir.mkdir(parents=True)
+        arm_settings = post_extract_settings(
+            profile,
+            variants.arm_config_for(profile, "leiden"),
+            f"/elsewhere/indexes/{corpus}/extract-x/output",
+            f"/elsewhere/indexes/{corpus}/{variant}/metrics",
+        )
+        (arm_dir / "settings.yaml").write_text(
+            yaml.safe_dump(arm_settings, sort_keys=False)
+        )
+        (arm_dir / "output").mkdir()
+        (arm_dir / "output" / "community_reports.parquet").write_bytes(b"")
+        (manifests / manifest_name).write_text(
+            json.dumps(
+                {
+                    "stage": stage,
+                    "profile": "testprof",
+                    "arm": "leiden",
+                    "variant": variant,
+                    "extract_variant": "extract-x",
+                    "exit": 0,
+                }
+            )
+        )
+    arm_stem = f"build_communities-{corpus}-leiden-abcdef12"
+    finish_job(
+        tmp_path,
+        {
+            "id": arm_stem,
+            "kind": "build_communities",
+            "corpus": corpus,
+            "profile": "testprof",
+            "variant": "leiden-abcdef12",
+            "depends_on": [],
+            "attempts": 0,
+            "max_attempts": 3,
+            "params": {"arm": "leiden"},
+        },
+    )
+    counts = module.backfill(tmp_path)
+    assert counts["job_finished_written"] == 1
+    assert counts["job_finished_skipped"] == 0
+    legacy_record = dir_record_for(tmp_path, corpus, legacy_variant)
+    spike_record = dir_record_for(tmp_path, corpus, spike_variant)
+    assert legacy_record["settings_sha256"] == spike_record["settings_sha256"]
+    finished = [
+        record
+        for record in records.records_for_job(tmp_path, arm_stem)
+        if record.get("action") == "job_finished" and record.get("entry_id")
+    ]
+    assert len(finished) == 1
+    assert finished[0]["entry_id"] == legacy_record["entry_id"]
+    assert finished[0]["entry_id"] != spike_record["entry_id"]
+    before = sorted(path.name for path in records.records_dir(tmp_path).glob("*.json"))
+    again = module.backfill(tmp_path)
+    assert again["job_finished_written"] == 0
+    assert again["job_finished_existing"] >= 1
+    after = sorted(path.name for path in records.records_dir(tmp_path).glob("*.json"))
+    assert after == before

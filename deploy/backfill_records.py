@@ -262,6 +262,79 @@ def _matching_dir_records(work, dir_records, corpus, kind, arm):
     return list(matches.values())
 
 
+def _manifest_dirname_candidates(filename, corpus, arm):
+    """Return dirname candidates encoded in a stage manifest filename."""
+    stem = Path(filename).stem
+    candidates = set()
+    for prefix in (f"arm-{corpus}-", f"build_communities-{corpus}-"):
+        if not stem.startswith(prefix):
+            continue
+        rest = stem[len(prefix) :]
+        if rest:
+            candidates.add(rest)
+        if arm and rest.startswith(f"{arm}-"):
+            candidates.add(rest[len(arm) + 1 :])
+    return candidates
+
+
+def _manifest_candidates(manifest_path, corpus, arm):
+    """Return dirname candidates for one manifest, preferring its variant field."""
+    payload = _load_json(manifest_path)
+    if payload and payload.get("variant"):
+        return {str(payload["variant"])}
+    return _manifest_dirname_candidates(Path(manifest_path).name, corpus, arm)
+
+
+def _manifest_linked_dir_records(work, dir_records, corpus, kind, arm, job):
+    """Return dir records linked by an arm manifest filename or variant field."""
+    if kind != "build_communities" or not corpus:
+        return []
+    candidates = set()
+    params = job.get("params") if isinstance(job.get("params"), dict) else {}
+    specific = job.get("manifest_path") or params.get("manifest_path")
+    manifest_paths = []
+    if specific:
+        specific_path = Path(str(specific))
+        resolved = (
+            specific_path if specific_path.is_absolute() else Path(work) / specific_path
+        )
+        manifest_paths = [
+            resolved
+            if resolved.exists()
+            else Path(work) / "manifests" / specific_path.name
+        ]
+    else:
+        manifests_dir = Path(work) / "manifests"
+        if manifests_dir.is_dir():
+            manifest_paths = sorted(manifests_dir.glob(f"arm-{corpus}-*.json"))
+    for manifest_path in manifest_paths:
+        candidates.update(_manifest_candidates(manifest_path, corpus, arm))
+    if not specific:
+        for record in dir_records:
+            if not record.get("manifest_path"):
+                continue
+            name = Path(str(record["manifest_path"])).name
+            if name.startswith(f"arm-{corpus}-"):
+                candidates.update(
+                    _manifest_candidates(
+                        Path(work) / str(record["manifest_path"]), corpus, arm
+                    )
+                )
+    matches = {}
+    for record in dir_records:
+        entry_id = record.get("entry_id")
+        if not entry_id or entry_id in matches:
+            continue
+        if record.get("corpus") != corpus or record.get("kind") != kind:
+            continue
+        if arm and (record.get("arm") or None) != arm:
+            continue
+        if record.get("variant") not in candidates:
+            continue
+        matches[entry_id] = record
+    return list(matches.values())
+
+
 def _synthesise_job_finished(work, dir_records, counts, dry_run):
     """Synthesise job_finished records for legacy done or failed jobs."""
     work = Path(work)
@@ -306,7 +379,14 @@ def _synthesise_job_finished(work, dir_records, counts, dry_run):
                 counts["job_finished_skipped"] += 1
                 continue
             arm = _job_arm(job, stem, kind, corpus)
-            matches = _matching_dir_records(work, dir_records, corpus, kind, arm)
+            linked = _manifest_linked_dir_records(
+                work, dir_records, corpus, kind, arm, job
+            )
+            matches = (
+                linked
+                if len(linked) == 1
+                else _matching_dir_records(work, dir_records, corpus, kind, arm)
+            )
             if len(matches) != 1:
                 message = (
                     f"conflict: job {stem} kind {kind} corpus {corpus} arm {arm} "

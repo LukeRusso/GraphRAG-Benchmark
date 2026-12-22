@@ -325,6 +325,27 @@ def test_recover_scoped_by_actor(tmp_path, capsys):
     assert recovered_records[0]["detail"]["previous_actor"] == "host-me:1"
 
 
+def test_actor_identity_stable_across_restarts(tmp_path, monkeypatch):
+    """Worker actor is host:worker sans Slurm, host:jobid with it, and recovers own jobs."""
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    host = records.socket.gethostname()
+    first = worker.actor_identity()
+    second = worker.actor_identity()
+    assert first == second == f"{host}:worker"
+    monkeypatch.setenv("SLURM_JOB_ID", "4242")
+    assert worker.actor_identity() == f"{host}:4242"
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    job_queue.enqueue(tmp_path, job_dict("job-a"))
+    job_queue.enqueue(tmp_path, job_dict("job-b"))
+    job_queue.claim(tmp_path, "job-a", actor=f"{host}:worker")
+    job_queue.claim(tmp_path, "job-b", actor="other-host:worker")
+    recovered = job_queue.recover(tmp_path, actor=worker.actor_identity())
+    assert recovered == ["job-a"]
+    dirs = job_queue.queue_dirs(tmp_path)
+    assert (dirs["pending"] / "job-a.json").exists()
+    assert (dirs["running"] / "job-b.json").exists()
+
+
 def test_setters_emit_job_updated_detail(tmp_path):
     """Priority, param, and drop-dep setters each emit a detailed update."""
     job_queue.enqueue(tmp_path, job_dict("job-1", depends_on=["dep-x"]))

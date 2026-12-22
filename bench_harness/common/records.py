@@ -38,8 +38,8 @@ _FIELDS = (
 
 
 def actor_identity():
-    """Return the record actor for this process: host plus Slurm id or pid."""
-    suffix = os.environ.get("SLURM_JOB_ID") or str(os.getpid())
+    """Return the record actor for this process: host plus Slurm id or worker."""
+    suffix = os.environ.get("SLURM_JOB_ID") or "worker"
     return f"{socket.gethostname()}:{suffix}"
 
 

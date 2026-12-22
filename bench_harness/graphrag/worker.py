@@ -16,7 +16,7 @@ KIND_TIMEOUTS = {
 
 
 def actor_identity():
-    """Return this worker's actor identity: hostname plus Slurm id or pid."""
+    """Return this worker's actor identity: hostname plus Slurm id or worker."""
     return records.actor_identity()
 
 

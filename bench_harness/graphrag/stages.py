@@ -155,7 +155,7 @@ def index_record_for(args, corpus, profile, arm):
         corpus=corpus,
         kind=kind,
         arm=arm,
-        profile=_profile_name(profile),
+        profile=None,
     )
     if record is None or not record.get("path"):
         return None, None

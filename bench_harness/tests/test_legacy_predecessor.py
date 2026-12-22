@@ -185,6 +185,139 @@ def test_worker_fallback_resolves_profile_name_mismatch_and_claim_stamps(
     assert claimed["params"]["input_entry_id"] == "entry-index-1"
 
 
+def test_worker_fallback_resolves_deps_empty_query_and_claim_stamps(tmp_path, capsys):
+    """Deps-empty cross-host query with null ids resolves via ledger at claim."""
+    seed_dir_record(
+        tmp_path,
+        kind="build_communities",
+        arm="leiden",
+        profile="qwen34b",
+        entry_id="entry-index-1",
+        variant="leiden-x",
+        path="indexes/Novel-X/leiden-x",
+    )
+    query_job = {
+        "id": "query-1",
+        "kind": "query",
+        "corpus": "Novel-X",
+        "profile": "qwen34b32",
+        "depends_on": [],
+        "params": {
+            "arm": "leiden",
+            "mode": "local",
+            "index_entry_id": None,
+            "input_entry_id": None,
+        },
+    }
+    job_queue.enqueue(tmp_path, query_job)
+    resolved = worker.resolve_predecessor_params(tmp_path, query_job)
+    assert resolved == {
+        "index_entry_id": "entry-index-1",
+        "input_entry_id": "entry-index-1",
+    }
+    out = capsys.readouterr().out
+    assert "fallback:" in out
+    assert "ledger.entry_for" in out
+    assert "entry-index-1" in out
+    claimed = job_queue.claim(
+        tmp_path, "query-1", actor="host-a:1", resolved_params=resolved
+    )
+    assert claimed["params"]["index_entry_id"] == "entry-index-1"
+    assert claimed["params"]["input_entry_id"] == "entry-index-1"
+
+
+def test_worker_fallback_resolves_deps_empty_build_communities_and_score(tmp_path):
+    """Deps-empty arm and score jobs with null ids resolve via ledger fallback."""
+    seed_dir_record(
+        tmp_path,
+        profile="qwen34b",
+        entry_id="entry-extract-1",
+    )
+    arm_job = {
+        "id": "arm-1",
+        "kind": "build_communities",
+        "corpus": "Novel-X",
+        "profile": "qwen34b32",
+        "depends_on": [],
+        "params": {"arm": "leiden", "extract_entry_id": None, "input_entry_id": None},
+    }
+    assert worker.resolve_predecessor_params(tmp_path, arm_job) == {
+        "extract_entry_id": "entry-extract-1",
+        "input_entry_id": "entry-extract-1",
+    }
+    seed_dir_record(
+        tmp_path,
+        kind="query",
+        arm="leiden",
+        profile="qwen34b",
+        entry_id="entry-query-1",
+        variant="leiden-x-local",
+        path="results/local/Novel-X.json",
+        mode="local",
+        detail={"index_entry_id": "entry-index-1"},
+    )
+    score_job = {
+        "id": "score-1",
+        "kind": "score",
+        "corpus": "Novel-X",
+        "profile": "qwen34b32",
+        "depends_on": [],
+        "params": {
+            "arm": "leiden",
+            "mode": "local",
+            "query_entry_id": None,
+            "index_entry_id": None,
+            "input_entry_id": None,
+        },
+    }
+    assert worker.resolve_predecessor_params(tmp_path, score_job) == {
+        "index_entry_id": "entry-index-1",
+        "input_entry_id": "entry-index-1",
+        "query_entry_id": "entry-query-1",
+    }
+
+
+def test_worker_fallback_deps_empty_missing_everywhere_returns_empty(tmp_path):
+    """Deps-empty jobs with no ledger entry return empty without aborting."""
+    jobs = [
+        {
+            "id": "arm-1",
+            "kind": "build_communities",
+            "corpus": "Novel-X",
+            "profile": "qwen34b32",
+            "depends_on": [],
+            "params": {"arm": "leiden", "extract_entry_id": None},
+        },
+        {
+            "id": "query-1",
+            "kind": "query",
+            "corpus": "Novel-X",
+            "profile": "qwen34b32",
+            "depends_on": [],
+            "params": {
+                "arm": "leiden",
+                "index_entry_id": None,
+                "input_entry_id": None,
+            },
+        },
+        {
+            "id": "score-1",
+            "kind": "score",
+            "corpus": "Novel-X",
+            "profile": "qwen34b32",
+            "depends_on": [],
+            "params": {"arm": "leiden", "query_entry_id": None, "index_entry_id": None},
+        },
+    ]
+    for job in jobs:
+        assert worker.resolve_predecessor_params(tmp_path, job) == {}
+    with pytest.raises(SystemExit, match="missing query completion record"):
+        worker.resolve_predecessor_params(
+            tmp_path,
+            {**jobs[2], "id": "score-2", "depends_on": ["dep-query"]},
+        )
+
+
 def test_worker_fallback_latest_successful_wins_deterministically(tmp_path):
     """Among profile-free matches, max ts then max entry_id wins."""
     seed_dir_record(

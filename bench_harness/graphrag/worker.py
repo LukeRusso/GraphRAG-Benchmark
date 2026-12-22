@@ -149,11 +149,11 @@ def resolve_predecessor_params(work, job):
                 entry_id = record["entry_id"]
                 found = True
                 break
-        if not found and not entry_id and deps:
+        if not found and not entry_id:
             record = _fallback_record(work, corpus, "extract_graph", None)
             if record is not None:
                 entry_id = record["entry_id"]
-                _log_fallback(job, deps[0], "extract_graph", entry_id)
+                _log_fallback(job, deps[0] if deps else None, "extract_graph", entry_id)
         if entry_id:
             resolved["extract_entry_id"] = entry_id
             resolved["input_entry_id"] = entry_id
@@ -172,11 +172,11 @@ def resolve_predecessor_params(work, job):
                 found = True
                 break
         pred_kind = "build_communities" if arm else "build_index"
-        if not found and not entry_id and deps:
+        if not found and not entry_id:
             record = _fallback_record(work, corpus, pred_kind, arm)
             if record is not None:
                 entry_id = record["entry_id"]
-                _log_fallback(job, deps[0], pred_kind, entry_id)
+                _log_fallback(job, deps[0] if deps else None, pred_kind, entry_id)
         if entry_id:
             resolved["index_entry_id"] = entry_id
             resolved["input_entry_id"] = entry_id
@@ -201,7 +201,7 @@ def resolve_predecessor_params(work, job):
                 index_entry_id = detail.get("index_entry_id") or record["entry_id"]
                 found = True
                 break
-        if not found and deps:
+        if not found and (not query_entry_id or not index_entry_id):
             record = _fallback_record(work, corpus, "query", arm)
             if record is not None:
                 query_entry_id = record["entry_id"]
@@ -212,13 +212,15 @@ def resolve_predecessor_params(work, job):
                 )
                 if detail.get("index_entry_id"):
                     index_entry_id = detail["index_entry_id"]
-                _log_fallback(job, deps[0], "query", query_entry_id)
+                _log_fallback(job, deps[0] if deps else None, "query", query_entry_id)
             if not index_entry_id:
                 pred_kind = "build_communities" if arm else "build_index"
                 record = _fallback_record(work, corpus, pred_kind, arm)
                 if record is not None:
                     index_entry_id = record["entry_id"]
-                    _log_fallback(job, deps[0], pred_kind, index_entry_id)
+                    _log_fallback(
+                        job, deps[0] if deps else None, pred_kind, index_entry_id
+                    )
         if index_entry_id:
             resolved["index_entry_id"] = index_entry_id
             resolved["input_entry_id"] = index_entry_id

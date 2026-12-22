@@ -11,24 +11,26 @@ import pytest
 from bench_harness.graphrag import build_stages, stages, support, variants, worker
 
 
-def test_frozen_extract_variant_prefers_manifest(tmp_path):
-    """The extract-complete manifest wins over the profile derivation."""
+def test_creation_stamp_ignores_legacy_extract_complete_manifest(tmp_path):
+    """A stale extract-complete manifest no longer influences downstream identity."""
+    from bench_harness.graphrag.profile_settings import post_extract_settings
+
     manifests = tmp_path / "manifests"
     manifests.mkdir()
     (manifests / "extract-complete.json").write_text(
         json.dumps({"variant": "extract-frozen-12345678"})
     )
-    assert variants.frozen_extract_variant(tmp_path, {}) == "extract-frozen-12345678"
-
-
-def test_frozen_extract_variant_falls_back_without_manifest(tmp_path, monkeypatch):
-    """Without a manifest, the profile's own extract variant is used."""
-    monkeypatch.setattr(
-        variants,
-        "extract_settings_for",
-        lambda profile, metrics_dir, **kwargs: (None, "extract-profile-99999999"),
+    profile = good_profile()
+    expected = "leiden-" + variants.canonical_hash(
+        post_extract_settings(
+            profile,
+            variants.arm_config_for(profile, "leiden"),
+            "extract-placeholder/output",
+            "metrics",
+        ),
+        extract_identity="token",
     )
-    assert variants.frozen_extract_variant(tmp_path, {}) == "extract-profile-99999999"
+    assert variants.downstream_variant(profile, "leiden", "token") == expected
 
 
 def arm_args(tmp_path):
@@ -43,35 +45,89 @@ def arm_args(tmp_path):
     )
 
 
-def stub_arm(monkeypatch, stage_exit):
+def good_profile():
+    """Return a minimal valid profile mapping."""
+    return {
+        "profile": "qwen34b",
+        "roles": {
+            "extraction": {
+                "provider": "openai",
+                "base_url": "http://127.0.0.1:8000/v1",
+                "model": "m1",
+                "temperature": 0.0,
+            },
+            "reader": {
+                "provider": "openai",
+                "base_url": "http://127.0.0.1:8000/v1",
+                "model": "m1",
+                "temperature": 0.7,
+            },
+            "embedding": {
+                "provider": "ollama",
+                "base_url": "http://127.0.0.1:11434",
+                "model": "emb",
+            },
+        },
+        "indexing": {
+            "chunk_size": 1000,
+            "chunk_overlap": 100,
+            "max_cluster_size": 10,
+            "community_report_max_length": 2000,
+            "community_report_max_input_length": 8000,
+            "summarize_descriptions_max_length": 500,
+            "cluster_algorithm": "Leiden",
+        },
+    }
+
+
+def seed_extract_record(work):
+    """Seed one extract ledger record for arm predecessor resolution."""
+    from bench_harness.common import ledger
+
+    extract_dir = work / "indexes/Novel-X/extract-x/output"
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    ledger.append_entry(
+        work,
+        {
+            "kind": "extract_graph",
+            "corpus": "Novel-X",
+            "profile": "extractprof",
+            "variant": "extract-x",
+            "settings_sha256": "c" * 64,
+            "extract_identity": "t" * 64,
+            "entry_id": "entry-extract-1",
+            "path": "indexes/Novel-X/extract-x",
+            "exit_code": 0,
+        },
+    )
+
+
+def stub_arm(monkeypatch, stage_exit, tmp_path=None):
     """Stub run_build_communities dependencies so execute_stage returns stage_exit."""
     monkeypatch.setattr(
-        build_stages, "load_profile", lambda path, runtime=None: {"profile": "qwen34b"}
-    )
-    monkeypatch.setattr(
-        variants,
-        "extract_settings_for",
-        lambda profile, metrics_dir, **kwargs: (None, "extract-frozen-12345678"),
+        build_stages, "load_profile", lambda path, runtime=None: good_profile()
     )
     monkeypatch.setattr(
         build_stages,
-        "downstream_variant_for",
-        lambda profile, arm, variant, **kwargs: "leiden-deadbeef",
+        "downstream_variant",
+        lambda profile, arm, token, **kwargs: "leiden-deadbeef",
     )
     monkeypatch.setattr(
         build_stages,
         "downstream_settings_for",
-        lambda profile, arm, extract_dir, extract_variant, metrics_dir, **kwargs: (
-            "settings: {}",
+        lambda profile, arm, extract_dir, extract_identity, metrics_dir, **kwargs: (
+            "settings: {}\n",
             "leiden-deadbeef",
         ),
     )
     monkeypatch.setattr(build_stages, "execute_stage", lambda *a, **k: stage_exit)
+    if tmp_path is not None:
+        seed_extract_record(tmp_path)
 
 
 def test_run_build_communities_exits_nonzero_on_stage_failure(tmp_path, monkeypatch):
     """A failed stage makes run_build_communities exit 1 without writing build_communities-complete."""
-    stub_arm(monkeypatch, 1)
+    stub_arm(monkeypatch, 1, tmp_path)
     with pytest.raises(SystemExit) as raised:
         build_stages.run_build_communities(arm_args(tmp_path))
     assert raised.value.code == 1
@@ -97,18 +153,30 @@ def run_args(tmp_path):
 
 def stub_run(monkeypatch, tmp_path, answers):
     """Stub run_queries dependencies so the fake runner writes `answers` records."""
+    from bench_harness.common import ledger
+
     questions = tmp_path / "questions.json"
     questions.write_text(json.dumps([{"source": "Novel-X"}] * 3))
     index_dir = tmp_path / "indexes/Novel-X/leiden-x/output"
     index_dir.mkdir(parents=True)
     (index_dir / "community_reports.parquet").write_bytes(b"")
-    monkeypatch.setattr(
-        stages, "load_profile", lambda path, runtime=None: {"profile": "x", "roles": {}}
+    ledger.append_entry(
+        tmp_path,
+        {
+            "kind": "build_communities",
+            "corpus": "Novel-X",
+            "arm": "leiden",
+            "profile": "x",
+            "variant": "leiden-x",
+            "settings_sha256": "a" * 64,
+            "extract_identity": "b" * 64,
+            "entry_id": "entry-index-1",
+            "path": "indexes/Novel-X/leiden-x",
+            "exit_code": 0,
+        },
     )
     monkeypatch.setattr(
-        stages,
-        "variant_for",
-        lambda profile, arm, corpus, work, runtime=None: "leiden-x",
+        stages, "load_profile", lambda path, runtime=None: {"profile": "x", "roles": {}}
     )
     monkeypatch.setattr(stages, "questions_file", lambda bench_root, corpus: questions)
 
@@ -139,12 +207,22 @@ def test_run_queries_incomplete_results_retry(tmp_path, monkeypatch):
 
 
 def test_run_queries_complete_results_pass(tmp_path, monkeypatch):
-    """A full results file lets run_queries finish and write run-complete."""
+    """A full results file passes and records a query stage_completed entry."""
+    from bench_harness.common import records
+
     stub_run(monkeypatch, tmp_path, answers=3)
     stages.run_queries(run_args(tmp_path))
     results = json.loads((tmp_path / "results/global/Novel-X.json").read_text())
     assert len(results) == 3
-    assert (tmp_path / "manifests/query-complete-global.json").exists()
+    assert not (tmp_path / "manifests/query-complete-global.json").exists()
+    query_records = [
+        record
+        for record in records.read_records(tmp_path)
+        if record.get("kind") == "query" and record.get("action") == "stage_completed"
+    ]
+    assert len(query_records) == 1
+    assert query_records[0]["detail"]["index_entry_id"] == "entry-index-1"
+    assert query_records[0]["entry_id"]
 
 
 def test_run_queries_sweeps_inconsistent_sidecar(tmp_path, monkeypatch):
@@ -174,14 +252,27 @@ def test_run_queries_keeps_consistent_sidecar(tmp_path, monkeypatch):
     assert seen == "True"
 
 
-def test_run_build_communities_success_writes_complete(tmp_path, monkeypatch):
-    """A successful stage lets run_build_communities finish and write build_communities-complete."""
-    stub_arm(monkeypatch, 0)
+def test_run_build_communities_success_writes_provenance(tmp_path, monkeypatch):
+    """A successful arm stage stamps provenance and writes no milestone file."""
+    stub_arm(monkeypatch, 0, tmp_path)
     build_stages.run_build_communities(arm_args(tmp_path))
-    complete = json.loads(
-        (tmp_path / "manifests/build_communities-complete.json").read_text()
+    assert not (tmp_path / "manifests/build_communities-complete.json").exists()
+    provenance = json.loads(
+        (tmp_path / "indexes/Novel-X/leiden-deadbeef/provenance.json").read_text()
     )
-    assert complete == {"variant": "leiden-deadbeef", "arm": "leiden"}
+    assert provenance["variant"] == "leiden-deadbeef"
+    assert provenance["arm"] == "leiden"
+    assert provenance["extract_identity"] == "t" * 64
+    assert len(provenance["settings_sha256"]) == 64
+    assert provenance["entry_id"] == variants.entry_id_for(
+        "build_communities",
+        "Novel-X",
+        "leiden",
+        "qwen34b",
+        provenance["settings_sha256"],
+        provenance["extract_identity"],
+        "leiden-deadbeef",
+    )
 
 
 def test_run_timed_returns_exit_code(tmp_path):

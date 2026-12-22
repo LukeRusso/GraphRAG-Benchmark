@@ -1,6 +1,21 @@
 """Build-stage commands: index, extract_graph, build_communities."""
 
-from bench_harness.graphrag.stages import _args_runtime, _ensure_server
+import json
+from pathlib import Path
+
+from bench_harness.common import ledger
+from bench_harness.graphrag.profile_settings import (
+    extract_graph_settings,
+    index_settings,
+    post_extract_settings,
+)
+from bench_harness.graphrag.stages import (
+    _args_runtime,
+    _ensure_server,
+    emit_stage_completed,
+    resolve_entry,
+    stage_event,
+)
 from bench_harness.graphrag.support import (
     corpus_names,
     gpu_snapshot,
@@ -12,73 +27,67 @@ from bench_harness.graphrag.support import (
     write_json,
 )
 from bench_harness.graphrag.variants import (
+    arm_config_for,
+    creation_stamp,
     downstream_settings_for,
-    downstream_variant_for,
+    downstream_variant,
+    extract_identity_for_settings,
     extract_settings_for,
-    frozen_extract_variant,
     localise_settings,
-    resolve_extract_identity,
     settings_for,
-    settings_sha_for,
     write_provenance,
 )
 
 
-def _append_ledger(work, entry):
-    """Append one ledger entry, warning instead of failing the stage."""
+def _provenance_stamp(index_dir):
+    """Return the creation stamp recorded in an index dir, or an empty dict."""
+    path = Path(index_dir) / "provenance.json"
+    if not path.exists():
+        return {}
     try:
-        from bench_harness.common.ledger import append_entry
+        payload = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
-        append_entry(work, entry)
-    except (OSError, TypeError, ValueError) as exc:
-        print(f"warning: ledger append failed: {exc}", flush=True)
 
-
-def _record_ledger(
-    work,
-    kind,
-    corpus,
-    arm,
+def _emit_build_stage(
+    args,
     profile,
+    corpus,
     variant,
     index_dir,
+    manifest_path,
+    stage,
+    stamp,
     exit_code,
     elapsed_s,
-    extract_hint=None,
+    skip_hit=False,
+    detail=None,
 ):
-    """Append a stage ledger entry with recomputed settings identity."""
-    try:
-        try:
-            identity = (
-                resolve_extract_identity(work, corpus, extract_hint)
-                if extract_hint
-                else ""
-            )
-        except (AttributeError, KeyError, OSError, TypeError, ValueError):
-            identity = ""
-        try:
-            sha = settings_sha_for(index_dir, work=work, corpus=corpus)
-        except (AttributeError, KeyError, OSError, TypeError, ValueError):
-            sha = None
-        _append_ledger(
-            work,
-            {
-                "kind": kind,
-                "corpus": corpus,
-                "arm": arm,
-                "profile": profile.get("profile")
-                if isinstance(profile, dict)
-                else profile,
-                "variant": variant,
-                "settings_sha256": sha
-                or (variant.rsplit("-", 1)[-1] if variant else None),
-                "extract_identity": identity or None,
-                "exit_code": exit_code,
-                "elapsed_s": elapsed_s,
-            },
-        )
-    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
-        print(f"warning: ledger append failed: {exc}", flush=True)
+    """Emit one full stage_completed record for a build stage."""
+    emit_stage_completed(
+        args.work,
+        stage_event(
+            args.work,
+            args,
+            stage,
+            corpus,
+            stamp.get("arm"),
+            profile,
+            variant,
+            index_dir,
+            stamp.get("entry_id"),
+            stamp.get("settings_sha256"),
+            stamp.get("extract_identity"),
+            manifest_path,
+            mode=None,
+            exit_code=exit_code,
+            elapsed_s=elapsed_s,
+            detail=detail,
+        ),
+        skip_hit=skip_hit,
+    )
 
 
 def run_build_index(args):
@@ -98,11 +107,33 @@ def run_build_index(args):
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     failed = False
     for corpus in corpora:
-        _, variant = settings_for(profile, "metrics", runtime=runtime)
+        settings_text, variant = settings_for(profile, "metrics", runtime=runtime)
         index_dir = args.work / "indexes" / corpus / variant
         manifest_path = args.work / "manifests" / f"build_index-{corpus}-{variant}.json"
+        stamp = creation_stamp(
+            "build_index",
+            corpus,
+            None,
+            profile,
+            index_settings(profile, str(index_dir / "metrics")),
+            None,
+            variant,
+        )
         if manifest_path.exists() and is_indexed(index_dir):
             print(f"skip indexed {corpus} ({variant})")
+            _emit_build_stage(
+                args,
+                profile,
+                corpus,
+                variant,
+                index_dir,
+                manifest_path,
+                "build_index",
+                stamp,
+                0,
+                0,
+                skip_hit=True,
+            )
             continue
         settings_text, _ = settings_for(profile, index_dir / "metrics", runtime=runtime)
         print(f"index {corpus} variant={variant} dry_run={args.dry_run}")
@@ -126,7 +157,9 @@ def run_build_index(args):
             profile,
             None,
             variant,
-            variant.rsplit("-", 1)[-1],
+            stamp["settings_sha256"],
+            extract_identity=None,
+            entry_id=stamp["entry_id"],
             extract_variant=None,
         )
         log_path = args.work / "logs" / f"build_index-{corpus}.log"
@@ -166,8 +199,6 @@ def run_build_index(args):
         }
         stats_path = index_dir / "output/stats.json"
         if stats_path.exists():
-            import json
-
             stats = json.loads(stats_path.read_text())
             manifest["total_runtime_s"] = stats.get("total_runtime")
             manifest["workflows_s"] = {
@@ -175,14 +206,15 @@ def run_build_index(args):
             }
         manifest["counts"] = parquet_counts(index_dir)
         write_json(manifest_path, manifest)
-        _record_ledger(
-            args.work,
-            "build_index",
-            corpus,
-            None,
+        _emit_build_stage(
+            args,
             profile,
+            corpus,
             variant,
             index_dir,
+            manifest_path,
+            "build_index",
+            stamp,
             returncode,
             elapsed,
         )
@@ -201,10 +233,6 @@ def run_build_index(args):
             )
     if failed:
         raise SystemExit(1)
-    if not args.dry_run:
-        write_json(
-            args.work / "manifests/build_index-complete.json", {"variant": variant}
-        )
 
 
 def execute_stage(
@@ -276,8 +304,6 @@ def execute_stage(
     manifest.update(extra or {})
     stats_path = index_dir / "output/stats.json"
     if stats_path.exists():
-        import json
-
         stats = json.loads(stats_path.read_text())
         manifest["total_runtime_s"] = stats.get("total_runtime")
         manifest["workflows_s"] = {
@@ -290,20 +316,24 @@ def execute_stage(
     if gpu_after is not None:
         manifest["gpu_after"] = gpu_after
     write_json(manifest_path, manifest)
-    hint = (extra or {}).get("extract_variant") or (
-        variant if stage == "extract_graph" else None
-    )
-    _record_ledger(
-        args.work,
-        stage,
-        corpus,
-        (extra or {}).get("arm") or getattr(args, "arm", None),
+    stamp = _provenance_stamp(index_dir)
+    for field in ("entry_id", "settings_sha256", "extract_identity", "arm"):
+        if (extra or {}).get(field) is not None:
+            stamp[field] = extra[field]
+    if stamp.get("arm") is None:
+        stamp["arm"] = (extra or {}).get("arm") or getattr(args, "arm", None)
+    _emit_build_stage(
+        args,
         profile,
+        corpus,
         variant,
         index_dir,
+        manifest_path,
+        stage,
+        stamp,
         returncode,
         elapsed,
-        extract_hint=hint,
+        detail={"extract_entry_id": getattr(args, "input_entry_id", None)},
     )
     print(f"{stage} {corpus} exit={returncode} elapsed={elapsed}s")
     if args.sync_to:
@@ -327,7 +357,6 @@ def run_extract_graph(args):
     profile = load_profile(args.profile, runtime)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
-    variant = None
     failed = False
     for corpus in corpora:
         _, variant = extract_settings_for(profile, "metrics", runtime=runtime)
@@ -335,8 +364,32 @@ def run_extract_graph(args):
         manifest_path = (
             args.work / "manifests" / f"extract_graph-{corpus}-{variant}.json"
         )
+        extract_settings = extract_graph_settings(profile, str(index_dir / "metrics"))
+        extract_identity = extract_identity_for_settings(extract_settings)
+        stamp = creation_stamp(
+            "extract_graph",
+            corpus,
+            None,
+            profile,
+            extract_settings,
+            extract_identity,
+            variant,
+        )
         if manifest_path.exists() and is_extracted(index_dir):
             print(f"skip extracted {corpus} ({variant})")
+            _emit_build_stage(
+                args,
+                profile,
+                corpus,
+                variant,
+                index_dir,
+                manifest_path,
+                "extract_graph",
+                stamp,
+                0,
+                0,
+                skip_hit=True,
+            )
             continue
         settings_text, _ = extract_settings_for(
             profile, index_dir / "metrics", runtime=runtime
@@ -355,7 +408,9 @@ def run_extract_graph(args):
             profile,
             None,
             variant,
-            variant.rsplit("-", 1)[-1],
+            stamp["settings_sha256"],
+            extract_identity=extract_identity,
+            entry_id=stamp["entry_id"],
             extract_variant=None,
         )
         if (
@@ -369,14 +424,36 @@ def run_extract_graph(args):
                 "extract_graph",
                 "standard",
                 f"extract_graph-{corpus}.log",
+                extra={
+                    "entry_id": stamp["entry_id"],
+                    "settings_sha256": stamp["settings_sha256"],
+                    "extract_identity": extract_identity,
+                },
             )
             != 0
         ):
             failed = True
     if failed:
         raise SystemExit(1)
-    if not args.dry_run and variant:
-        write_json(args.work / "manifests/extract-complete.json", {"variant": variant})
+
+
+def _extract_predecessor(args, corpus):
+    """Return (record, extract_dir) for the extract predecessor of an arm."""
+    entry_id = getattr(args, "input_entry_id", None) or getattr(
+        args, "extract_entry_id", None
+    )
+    if entry_id:
+        record, extract_root = resolve_entry(
+            args.work, entry_id, what=f"{corpus} extract"
+        )
+        return record, extract_root / "output"
+    record = ledger.entry_for(args.work, corpus=corpus, kind="extract_graph")
+    if record is None or not record.get("path"):
+        return None, None
+    extract_root = Path(args.work) / record["path"]
+    if not extract_root.is_dir():
+        return None, None
+    return record, extract_root / "output"
 
 
 def run_build_communities(args):
@@ -385,35 +462,74 @@ def run_build_communities(args):
     profile = load_profile(args.profile, runtime)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
-    variant = None
     failed = False
     for corpus in corpora:
-        extract_variant = frozen_extract_variant(args.work, profile, runtime=runtime)
-        extract_identity = resolve_extract_identity(args.work, corpus, extract_variant)
-        extract_dir = args.work / "indexes" / corpus / extract_variant / "output"
-        variant = downstream_variant_for(
-            profile,
-            args.arm,
-            extract_variant,
-            runtime=runtime,
-            extract_identity=extract_identity,
-        )
+        record, extract_dir = _extract_predecessor(args, corpus)
+        if record is None:
+            if args.dry_run:
+                extract_identity = extract_identity_for_settings(
+                    extract_graph_settings(profile, "metrics")
+                )
+                extract_dir = Path("extract-placeholder/output")
+                extract_name = "extract-placeholder"
+            else:
+                raise SystemExit(
+                    f"missing extract ledger entry for {corpus}: "
+                    "no extract_graph stage_completed record resolves"
+                )
+        else:
+            extract_identity = record.get("extract_identity")
+            extract_name = Path(record["path"]).name
+            if not extract_identity:
+                raise SystemExit(
+                    f"extract ledger entry {record.get('entry_id')} for {corpus} "
+                    "has no extract_identity stamp"
+                )
+        variant = downstream_variant(profile, args.arm, extract_identity)
         index_dir = args.work / "indexes" / corpus / variant
         manifest_path = (
             args.work / "manifests" / f"build_communities-{corpus}-{variant}.json"
         )
+        arm_settings = post_extract_settings(
+            profile,
+            arm_config_for(profile, args.arm),
+            str(extract_dir),
+            str(index_dir / "metrics"),
+        )
+        stamp = creation_stamp(
+            "build_communities",
+            corpus,
+            args.arm,
+            profile,
+            arm_settings,
+            extract_identity,
+            variant,
+        )
         localise_settings(index_dir, runtime)
         if manifest_path.exists() and is_indexed(index_dir):
             print(f"skip arm {args.arm} {corpus} ({variant})")
+            _emit_build_stage(
+                args,
+                profile,
+                corpus,
+                variant,
+                index_dir,
+                manifest_path,
+                "build_communities",
+                stamp,
+                0,
+                0,
+                skip_hit=True,
+                detail={"extract_entry_id": record.get("entry_id") if record else None},
+            )
             continue
         settings_text, _ = downstream_settings_for(
             profile,
             args.arm,
             extract_dir,
-            extract_variant,
+            extract_identity,
             index_dir / "metrics",
             runtime=runtime,
-            extract_identity=extract_identity,
         )
         print(f"arm {args.arm} {corpus} variant={variant} dry_run={args.dry_run}")
         if args.dry_run:
@@ -425,8 +541,10 @@ def run_build_communities(args):
             profile,
             args.arm,
             variant,
-            variant.rsplit("-", 1)[-1],
-            extract_variant=extract_variant,
+            stamp["settings_sha256"],
+            extract_identity=extract_identity,
+            entry_id=stamp["entry_id"],
+            extract_variant=extract_name,
         )
         if (
             execute_stage(
@@ -441,8 +559,11 @@ def run_build_communities(args):
                 f"build_communities-{corpus}-{args.arm}.log",
                 extra={
                     "arm": args.arm,
-                    "extract_variant": extract_variant,
+                    "extract_variant": extract_name,
                     "extract_dir": str(extract_dir),
+                    "entry_id": stamp["entry_id"],
+                    "settings_sha256": stamp["settings_sha256"],
+                    "extract_identity": extract_identity,
                 },
             )
             != 0
@@ -450,8 +571,3 @@ def run_build_communities(args):
             failed = True
     if failed:
         raise SystemExit(1)
-    if not args.dry_run and variant:
-        write_json(
-            args.work / "manifests/build_communities-complete.json",
-            {"variant": variant, "arm": args.arm},
-        )

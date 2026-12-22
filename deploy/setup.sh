@@ -57,11 +57,37 @@ command -v nvidia-smi >/dev/null || echo "warning: nvidia-smi not found (no GPU 
 for dir in \
   "$WORK/queue/pending" "$WORK/queue/running" "$WORK/queue/done" \
   "$WORK/queue/failed" "$WORK/queue/cancelled" \
-  "$WORK/inputs" "$WORK/manifests" "$WORK/indexes" \
+  "$WORK/inputs" "$WORK/manifests" "$WORK/indexes" "$WORK/records" \
   "$WORK/results/local" "$WORK/results/global" "$WORK/scores" \
   "$WORK/logs" "$BENCH_WORK/logs"; do
   run mkdir -p "$dir"
 done
+
+if [ ! -d "$WORK/.git" ]; then
+  run git -C "$WORK" init
+fi
+if [ ! -f "$WORK/.gitignore" ]; then
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "dry-run: write $WORK/.gitignore"
+  else
+    cat > "$WORK/.gitignore" <<'GITIGNORE'
+/indexes/
+/results/
+/scores/
+/logs/
+/inputs/
+/queue/
+/ledger.jsonl
+*
+!*/
+!records/
+!records/**
+!manifests/
+!manifests/**
+!.gitignore
+GITIGNORE
+  fi
+fi
 
 if [ -f "$BENCH_ROOT/Datasets/Corpus/novel.json" ]; then
   if [ "$DRY_RUN" = "1" ]; then

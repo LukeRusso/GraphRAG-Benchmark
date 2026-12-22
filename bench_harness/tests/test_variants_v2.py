@@ -112,20 +112,10 @@ def test_env_placeholders_are_untouched_by_canonicalisation():
 
 
 def test_extract_identity_change_invalidates_downstream():
-    """A different resolved extract identity changes the downstream hash."""
+    """A different extract identity token changes the downstream variant."""
     profile = make_profile("127.0.0.1", "/home/luke/bench-work")
-    first = variants.downstream_variant_for(
-        profile,
-        "leiden",
-        "extract-qwen35llama-7b598878",
-        extract_identity="aaaa1111",
-    )
-    second = variants.downstream_variant_for(
-        profile,
-        "leiden",
-        "extract-qwen35llama-7b598878",
-        extract_identity="bbbb2222",
-    )
+    first = variants.downstream_variant(profile, "leiden", "aaaa1111")
+    second = variants.downstream_variant(profile, "leiden", "bbbb2222")
     assert first != second
     local_path = {
         "graph_input_storage": {
@@ -151,39 +141,26 @@ def test_extract_identity_change_invalidates_downstream():
     ) != variants.canonical_hash(local_path, extract_identity="two")
 
 
-def test_downstream_placeholder_ignores_extract_hash_suffix():
-    """Names differing only in the trailing hash share a downstream variant."""
+def test_downstream_variant_uses_extract_identity_token():
+    """The same token mints the same downstream variant; a new token remints it."""
     profile = make_profile("127.0.0.1", "/home/luke/bench-work")
-    first = variants.downstream_variant_for(
-        profile, "leiden", "extract-qwen35llama-11111111"
-    )
-    second = variants.downstream_variant_for(
-        profile, "leiden", "extract-qwen35llama-22222222"
-    )
+    first = variants.downstream_variant(profile, "leiden", "token-one")
+    second = variants.downstream_variant(profile, "leiden", "token-one")
     assert first == second
-    dummy = variants.downstream_variant_for(profile, "leiden", "x")
-    assert dummy.startswith("leiden-")
+    assert first.startswith("leiden-")
 
 
-def test_resolve_extract_identity_present_and_absent(tmp_path):
-    """A saved sibling extract dir yields its pattern hash, else a placeholder."""
-    work = tmp_path / "work"
-    corpus = "Novel-X"
-    hint = "extract-qwen35llama-7b598878"
-    assert (
-        variants.resolve_extract_identity(work, corpus, hint) == "extract-qwen35llama"
-    )
+def test_extract_identity_for_settings_is_full_pattern_hash(tmp_path):
+    """Extract identity is the full canonical hash of the extract settings."""
     foreign_profile = make_profile("192.168.44.2", "/data/other/bench-work")
-    _settings_text, variant = variants.extract_settings_for(foreign_profile, "metrics")
-    extract_dir = work / "indexes" / corpus / hint
-    extract_dir.mkdir(parents=True)
-    saved_text, _ = variants.extract_settings_for(
-        foreign_profile, extract_dir / "metrics"
+    settings = index_settings(foreign_profile, "metrics")
+    resolved = variants.extract_identity_for_settings(settings)
+    assert resolved == variants.canonical_hash_full(settings)
+    assert len(resolved) == 64
+    saved_settings = index_settings(
+        foreign_profile, "/data/other/bench-work/work/indexes/Novel-X/v/metrics"
     )
-    (extract_dir / "settings.yaml").write_text(saved_text)
-    resolved = variants.resolve_extract_identity(work, corpus, hint)
-    assert resolved == variant.rsplit("-", 1)[-1]
-    assert resolved != "extract-qwen35llama"
+    assert variants.extract_identity_for_settings(saved_settings) == resolved
 
 
 def write_downstream_candidate(work, corpus, foreign_profile, hint, name):
@@ -203,58 +180,65 @@ def write_downstream_candidate(work, corpus, foreign_profile, hint, name):
         "leiden",
         name,
         "deadbeef",
+        extract_identity="token",
+        entry_id="entry-candidate",
         extract_variant=hint,
     )
     return candidate
 
 
-def test_absent_extract_placeholder_matches_candidate_via_hint(tmp_path):
-    """Without a sibling extract dir, placeholder identities match by hint."""
+def seed_candidate_record(work, corpus, candidate, profile_name):
+    """Seed a ledger record pointing at one candidate dir."""
+    ledger.append_entry(
+        work,
+        {
+            "kind": "build_communities",
+            "corpus": corpus,
+            "arm": "leiden",
+            "profile": profile_name,
+            "variant": candidate.name,
+            "settings_sha256": "deadbeef",
+            "extract_identity": "token",
+            "entry_id": "entry-candidate",
+            "path": f"indexes/{corpus}/{candidate.name}",
+            "exit_code": 0,
+        },
+    )
+
+
+def test_candidate_resolves_only_via_ledger_record(tmp_path):
+    """A foreign-named dir resolves only once a ledger record points at it."""
     work = tmp_path / "work"
     corpus = "Novel-X"
     foreign_profile = make_profile("192.168.44.2", "/data/other/bench-work")
     candidate = write_downstream_candidate(
         work, corpus, foreign_profile, "extract-qwen35llama-7b598878", "leiden-foreign"
     )
-    manifests = work / "manifests"
-    manifests.mkdir(parents=True)
-    (manifests / "extract-complete.json").write_text(
-        json.dumps({"variant": "extract-qwen35llama-99999999"})
-    )
-    local_profile = make_profile("127.0.0.1", "/home/luke/bench-work")
-    resolved = variants.variant_for(
-        local_profile, "leiden", corpus, work, fake_runtime()
-    )
-    assert resolved == candidate.name
-
-
-def test_present_extract_sibling_resolves_foreign_candidate(tmp_path):
-    """With a sibling extract dir, its pattern identity matches both sides."""
-    work = tmp_path / "work"
-    corpus = "Novel-X"
-    hint = "extract-qwen35llama-7b598878"
-    foreign_profile = make_profile("192.168.44.2", "/data/other/bench-work")
-    candidate = write_downstream_candidate(
-        work, corpus, foreign_profile, hint, "leiden-foreign"
-    )
-    extract_dir = work / "indexes" / corpus / hint
-    extract_dir.mkdir(parents=True)
-    saved_text, _ = variants.extract_settings_for(
-        foreign_profile, extract_dir / "metrics"
-    )
-    (extract_dir / "settings.yaml").write_text(saved_text)
-    manifests = work / "manifests"
-    manifests.mkdir(parents=True)
-    (manifests / "extract-complete.json").write_text(json.dumps({"variant": hint}))
     local_profile = make_profile("127.0.0.1", "/home/luke/bench-work")
     assert (
-        variants.variant_for(local_profile, "leiden", corpus, work, fake_runtime())
-        == candidate.name
+        ledger.entry_for(
+            work,
+            corpus=corpus,
+            kind="build_communities",
+            arm="leiden",
+            profile=local_profile["profile"],
+        )
+        is None
     )
+    seed_candidate_record(work, corpus, candidate, local_profile["profile"])
+    resolved = ledger.entry_for(
+        work,
+        corpus=corpus,
+        kind="build_communities",
+        arm="leiden",
+        profile=local_profile["profile"],
+    )
+    assert resolved["path"] == f"indexes/{corpus}/{candidate.name}"
+    assert ledger.lookup_entry(work, "entry-candidate")["variant"] == candidate.name
 
 
 def test_smoke_verify_arm_resolved_finds_foreign_dir(tmp_path):
-    """Smoke arm verification resolves the built dir instead of a static name."""
+    """Smoke arm verification resolves the dir its ledger record points at."""
     work = tmp_path / "work"
     corpus = "Novel-X"
     foreign_profile = make_profile("192.168.44.2", "/data/other/bench-work")
@@ -264,19 +248,18 @@ def test_smoke_verify_arm_resolved_finds_foreign_dir(tmp_path):
     output = candidate / "output"
     output.mkdir()
     (output / "community_reports.parquet").write_bytes(b"")
-    manifests = work / "manifests"
-    manifests.mkdir(parents=True)
-    (manifests / "extract-complete.json").write_text(
-        json.dumps({"variant": "extract-qwen35llama-99999999"})
-    )
     local_profile = make_profile("127.0.0.1", "/home/luke/bench-work")
+    assert not smoke.verify_arm_resolved(
+        work, corpus, local_profile, runtime=fake_runtime()
+    )
+    seed_candidate_record(work, corpus, candidate, local_profile["profile"])
     assert smoke.verify_arm_resolved(
         work, corpus, local_profile, runtime=fake_runtime()
     )
 
 
 def test_existing_dir_resolves_without_rename(tmp_path):
-    """An arbitrarily named legacy directory resolves by recomputed hash."""
+    """An arbitrarily named directory resolves through its ledger record path."""
     work = tmp_path / "work"
     corpus = "Novel-X"
     profile = make_profile("127.0.0.1", "/home/luke/bench-work")
@@ -284,33 +267,54 @@ def test_existing_dir_resolves_without_rename(tmp_path):
     candidate.mkdir(parents=True)
     settings_text, _ = variants.settings_for(profile, candidate / "metrics")
     (candidate / "settings.yaml").write_text(settings_text)
-    assert (
-        variants.variant_for(profile, None, corpus, work, fake_runtime())
-        == candidate.name
+    ledger.append_entry(
+        work,
+        {
+            "kind": "build_index",
+            "corpus": corpus,
+            "profile": profile["profile"],
+            "variant": candidate.name,
+            "settings_sha256": variants.canonical_hash_full(
+                yaml.safe_load(settings_text)
+            ),
+            "entry_id": "entry-legacy",
+            "path": f"indexes/{corpus}/{candidate.name}",
+            "exit_code": 0,
+        },
     )
+    resolved = ledger.entry_for(work, corpus=corpus, kind="build_index")
+    assert resolved["path"] == f"indexes/{corpus}/{candidate.name}"
 
 
 def test_provenance_sha_is_not_trusted_for_matching(tmp_path):
-    """A bogus provenance hash cannot make mismatched settings resolve."""
+    """Ledger lookup matches on stamps, not on a provenance file's claim."""
     work = tmp_path / "work"
     corpus = "Novel-X"
     profile = make_profile("127.0.0.1", "/home/luke/bench-work")
     _, desired_variant = variants.settings_for(profile, "metrics")
+    desired_sha = variants.canonical_hash_full(index_settings(profile, "metrics"))
     changed = make_profile("127.0.0.1", "/home/luke/bench-work")
     changed["roles"]["reader"]["temperature"] = 0.9
+    changed_sha = variants.canonical_hash_full(index_settings(changed, "metrics"))
     candidate = work / "indexes" / corpus / "leiden-whatever"
     candidate.mkdir(parents=True)
     settings_text, _ = variants.settings_for(changed, candidate / "metrics")
     (candidate / "settings.yaml").write_text(settings_text)
-    variants.write_provenance(
-        candidate,
-        changed,
-        None,
-        "leiden-whatever",
-        desired_variant.rsplit("-", 1)[-1],
-        extract_variant=None,
+    ledger.append_entry(
+        work,
+        {
+            "kind": "build_index",
+            "corpus": corpus,
+            "profile": profile["profile"],
+            "variant": "leiden-whatever",
+            "settings_sha256": desired_sha,
+            "entry_id": "entry-whatever",
+            "path": f"indexes/{corpus}/leiden-whatever",
+            "exit_code": 0,
+        },
     )
-    assert variants.variant_for(profile, None, corpus, work, fake_runtime()) is None
+    assert ledger.entry_for(work, corpus=corpus, settings_sha256=changed_sha) is None
+    assert desired_variant.startswith(profile["profile"])
 
 
 def test_localise_rewrites_bind_and_paths_idempotently(tmp_path, capsys):
@@ -373,13 +377,14 @@ def ledger_entry(**overrides):
     entry = {
         "ts": "2026-01-01T00:00:00+00:00",
         "job_id": "job-1",
-        "kind": "query",
+        "kind": "extract_graph",
         "corpus": "Novel-X",
         "arm": "leiden",
         "profile": "qwen34b",
         "variant": "leiden-aaaaaaaa",
         "settings_sha256": "aaaaaaaa",
         "extract_identity": "extract-qwen35llama",
+        "entry_id": "entry-1",
         "exit_code": 0,
         "elapsed_s": 12,
     }
@@ -394,7 +399,7 @@ def test_ledger_append_and_read_fills_host_and_ts(tmp_path):
     assert payload["ts"]
     entries = ledger.read_entries(tmp_path)
     assert len(entries) == 1
-    assert entries[0]["kind"] == "query"
+    assert entries[0]["kind"] == "extract_graph"
     assert entries[0]["settings_sha256"] == "aaaaaaaa"
     assert ledger.read_entries(tmp_path / "absent-work") == []
 
@@ -411,15 +416,16 @@ def test_ledger_merge_dedupes_keeping_earliest(tmp_path):
         ledger_entry(ts="2026-01-03T00:00:00+00:00", job_id="latest-job"),
         ledger_entry(
             ts="2026-01-04T00:00:00+00:00",
-            kind="score",
+            kind="extract_graph",
             variant="leiden-bbbbbbbb",
             settings_sha256="bbbbbbbb",
+            entry_id="entry-2",
         ),
     ]
     other.write_text("".join(json.dumps(r) + "\n" for r in rows))
     merged = ledger.merge_entries(tmp_path, other)
     assert len(merged) == 2
-    kept = next(e for e in merged if e["kind"] == "query")
+    kept = next(e for e in merged if e["entry_id"] == "entry-1")
     assert kept["ts"] == "2026-01-01T00:00:00+00:00"
     assert kept["job_id"] == "earlier-job"
     assert ledger.read_entries(tmp_path) == merged
@@ -434,7 +440,9 @@ def test_ledger_cmd_list_and_merge(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "leiden-aaaaaaaa" in out
     other = tmp_path / "other.jsonl"
-    other.write_text(json.dumps(ledger_entry(kind="score")) + "\n")
+    other.write_text(
+        json.dumps(ledger_entry(entry_id="entry-2", variant="leiden-bbbbbbbb")) + "\n"
+    )
     ledger.cmd_ledger(
         SimpleNamespace(work=tmp_path, ledger_action="merge", ledger_path=other)
     )
@@ -544,10 +552,35 @@ def stub_query_profile(monkeypatch):
     )
 
 
+def seed_index_record(work, indexed=True):
+    """Seed one arm ledger record and (when indexed) its output dir."""
+    index_dir = work / "indexes/Novel-X/leiden-x"
+    index_dir.mkdir(parents=True, exist_ok=True)
+    if indexed:
+        output = index_dir / "output"
+        output.mkdir(exist_ok=True)
+        (output / "community_reports.parquet").write_bytes(b"")
+    ledger.append_entry(
+        work,
+        {
+            "kind": "build_communities",
+            "corpus": "Novel-X",
+            "arm": "leiden",
+            "profile": "x",
+            "variant": "leiden-x",
+            "settings_sha256": "a" * 64,
+            "extract_identity": "b" * 64,
+            "entry_id": "entry-index-1",
+            "path": "indexes/Novel-X/leiden-x",
+            "exit_code": 0,
+        },
+    )
+    return index_dir
+
+
 def test_run_queries_only_unresolved_fails_loudly(tmp_path, monkeypatch):
-    """An --only query with no resolvable index exits nonzero."""
+    """An --only query with no ledger index entry exits nonzero."""
     stub_query_profile(monkeypatch)
-    monkeypatch.setattr(stages, "variant_for", lambda *args, **kwargs: None)
     with pytest.raises(SystemExit) as raised:
         stages.run_queries(query_args(tmp_path, only="Novel-X"))
     assert raised.value.code == 1
@@ -555,9 +588,9 @@ def test_run_queries_only_unresolved_fails_loudly(tmp_path, monkeypatch):
 
 
 def test_run_queries_only_unindexed_fails_loudly(tmp_path, monkeypatch):
-    """An --only query whose variant is unindexed exits nonzero."""
+    """An --only query whose ledger index dir is unindexed exits nonzero."""
     stub_query_profile(monkeypatch)
-    monkeypatch.setattr(stages, "variant_for", lambda *args, **kwargs: "leiden-x")
+    seed_index_record(tmp_path, indexed=False)
     with pytest.raises(SystemExit) as raised:
         stages.run_queries(query_args(tmp_path, only="Novel-X"))
     assert raised.value.code == 1
@@ -567,7 +600,6 @@ def test_run_queries_only_unindexed_fails_loudly(tmp_path, monkeypatch):
 def test_run_queries_multi_corpus_without_only_still_skips(tmp_path, monkeypatch):
     """Without --only, unresolved corpora are skipped without failing."""
     stub_query_profile(monkeypatch)
-    monkeypatch.setattr(stages, "variant_for", lambda *args, **kwargs: None)
     monkeypatch.setattr(stages, "corpus_names", lambda work: ["Novel-X", "Novel-Y"])
     stages.run_queries(query_args(tmp_path, only=None))
-    assert (tmp_path / "manifests/query-complete-local.json").exists()
+    assert not (tmp_path / "manifests/query-complete-local.json").exists()

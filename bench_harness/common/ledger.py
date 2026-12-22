@@ -1,9 +1,11 @@
-"""Append-only cross-host ledger of completed Bench stages."""
+"""Ledger view and resolver lookups over records; records are the truth."""
 
 import json
 import os
 import socket
 from pathlib import Path
+
+from bench_harness.common import records
 
 _FIELDS = (
     "ts",
@@ -18,14 +20,7 @@ _FIELDS = (
     "extract_identity",
     "exit_code",
     "elapsed_s",
-)
-_KEY_FIELDS = (
-    "kind",
-    "corpus",
-    "variant",
-    "settings_sha256",
-    "extract_identity",
-    "profile",
+    "entry_id",
 )
 
 
@@ -42,7 +37,7 @@ def _now_ts():
 
 
 def _normalise(entry):
-    """Return a ledger entry with every field present."""
+    """Return a ledger entry with the legacy fields present."""
     payload = {field: (entry or {}).get(field) for field in _FIELDS}
     if not payload["ts"]:
         payload["ts"] = _now_ts()
@@ -53,40 +48,8 @@ def _normalise(entry):
     return payload
 
 
-def _key(entry):
-    """Return the deduplication key for one ledger entry."""
-    return tuple(str(entry.get(field) or "") for field in _KEY_FIELDS)
-
-
-def _dedupe(entries):
-    """Return entries deduplicated by key, keeping the earliest timestamp."""
-    best = {}
-    for entry in entries:
-        payload = _normalise(entry)
-        key = _key(payload)
-        current = best.get(key)
-        if current is None or str(payload["ts"]) < str(current["ts"]):
-            best[key] = payload
-    return sorted(best.values(), key=lambda item: (str(item["ts"]), _key(item)))
-
-
-def append_entry(work, entry):
-    """Append one normalised entry to the work ledger and return it."""
-    payload = _normalise(entry)
-    path = ledger_path(work)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as handle:
-        handle.write(json.dumps(payload, sort_keys=True) + "\n")
-    return payload
-
-
-def read_entries(work):
-    """Return every ledger entry stored under a work directory."""
-    return _read_path(ledger_path(work))
-
-
 def _read_path(path):
-    """Return every JSON-lines entry stored in one ledger file."""
+    """Return every raw JSON-lines object stored in one ledger file."""
     path = Path(path)
     if not path.exists():
         return []
@@ -99,19 +62,114 @@ def _read_path(path):
         except ValueError:
             continue
         if isinstance(payload, dict):
-            entries.append(_normalise(payload))
+            entries.append(payload)
     return entries
 
 
-def merge_entries(work, other_path):
-    """Merge another ledger file into the work ledger, deduplicated."""
-    merged = _dedupe([*read_entries(work), *_read_path(other_path)])
-    path = ledger_path(work)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "".join(json.dumps(entry, sort_keys=True) + "\n" for entry in merged)
-    )
-    return merged
+def _stored_record(work, digest):
+    """Load one appended record by its sha256 filename stem."""
+    return json.loads((records.records_dir(work) / f"{digest}.json").read_text())
+
+
+def append_entry(work, entry):
+    """Append a stage_completed record for entry and return the stored record."""
+    event = dict(entry or {})
+    filled = _normalise(event)
+    for field in ("ts", "host", "job_id"):
+        if not event.get(field):
+            event[field] = filled[field]
+    event["action"] = "stage_completed"
+    digest = records.append_record(work, event)
+    payload = _stored_record(work, digest)
+    records.materialise_ledger(work)
+    return payload
+
+
+def read_entries(work):
+    """Return the materialised ledger view entries for a work directory."""
+    if not records.records_dir(work).exists():
+        return []
+    return records.materialise_ledger(work)
+
+
+def _stage_completed(work):
+    """Return every successful stage_completed record under work."""
+    return [
+        record
+        for record in records.read_records(work)
+        if record.get("action") == "stage_completed" and record.get("exit_code") == 0
+    ]
+
+
+def lookup_entry(work, entry_id):
+    """Return the earliest successful stage_completed record for entry_id."""
+    for record in _stage_completed(work):
+        if record.get("entry_id") == entry_id:
+            return record
+    return None
+
+
+def entry_for(
+    work,
+    corpus=None,
+    kind=None,
+    arm=None,
+    settings_sha256=None,
+    extract_identity=None,
+    profile=None,
+    settings_hash=None,
+):
+    """Return the earliest successful stage_completed record matching the stamps."""
+    if settings_sha256 is None:
+        settings_sha256 = settings_hash
+    wanted = {
+        "corpus": corpus,
+        "kind": kind,
+        "arm": arm,
+        "settings_sha256": settings_sha256,
+        "extract_identity": extract_identity,
+        "profile": profile,
+    }
+    for record in _stage_completed(work):
+        if all(
+            value is None or record.get(field) == value
+            for field, value in wanted.items()
+        ):
+            return record
+    return None
+
+
+def _ingest_ledger_file(work, path):
+    """Ingest ledger lines as synthesised stage_completed records."""
+    for line in _read_path(path):
+        event = dict(line)
+        event["action"] = "stage_completed"
+        records.append_record(work, event)
+
+
+def _ingest_records_dir(work, directory):
+    """Copy every record file from a records directory by content."""
+    for path in sorted(Path(directory).glob("*.json")):
+        try:
+            payload = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(payload, dict):
+            records.append_record(work, payload)
+
+
+def merge_entries(work, source):
+    """Merge a records directory or ledger file into work, then rematerialise."""
+    source = Path(source)
+    own = ledger_path(work)
+    if own.exists():
+        _ingest_ledger_file(work, own)
+    if source.is_dir():
+        nested = source / "records"
+        _ingest_records_dir(work, nested if nested.is_dir() else source)
+    elif source.exists():
+        _ingest_ledger_file(work, source)
+    return records.materialise_ledger(work)
 
 
 def cmd_ledger(args):

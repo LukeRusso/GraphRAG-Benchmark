@@ -6,7 +6,10 @@ worker when it dies. Server specs come from a profile's optional serve
 block, falling back to the legacy vLLM session for hosted_vllm roles.
 """
 
+import atexit
 import os
+import shutil
+import subprocess
 
 from bench_harness.common.runtime import load_runtime, substitute
 
@@ -20,6 +23,7 @@ SERVER_SESSIONS = (
 )
 BOOT_GRACE_POLLS = 24
 SIDECAR_STALE_S = 3600
+_DIRECT_PROCS = {}
 
 
 def _runtime():
@@ -119,8 +123,50 @@ def desired_server(profile):
     return None
 
 
+def _terminate_spawned(proc):
+    """Terminate one directly spawned server process if it still runs."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except TypeError:
+        proc.wait()
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _kill_direct_procs():
+    """Terminate every directly spawned server process in the registry."""
+    for session, proc in list(_DIRECT_PROCS.items()):
+        _terminate_spawned(proc)
+        del _DIRECT_PROCS[session]
+
+
+atexit.register(_kill_direct_procs)
+
+
+def _direct_spawn(session, command):
+    """Spawn a serve command directly and register its process."""
+    existing = _DIRECT_PROCS.pop(session, None)
+    if existing is not None:
+        _terminate_spawned(existing)
+    proc = subprocess.Popen(
+        command,
+        shell=True,
+        executable="/bin/bash",
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    _DIRECT_PROCS[session] = proc
+    return proc
+
+
 def kill_server_sessions():
     """Kill every known model-server tmux session."""
+    _kill_direct_procs()
     for session in SERVER_SESSIONS:
         subprocess_run(["tmux", "kill-session", "-t", session])
 
@@ -162,10 +208,15 @@ def ensure_server_for_profile(profile, wait_s=600):
         if healthy(health_url):
             return True
     log(f"server for session {session} unhealthy, relaunching")
-    kill_server_sessions()
-    kill_server_processes()
-    if not tmux_has(session):
-        tmux_start(session, command)
+    if shutil.which("tmux") is None:
+        _kill_direct_procs()
+        kill_server_processes()
+        _direct_spawn(session, command)
+    else:
+        kill_server_sessions()
+        kill_server_processes()
+        if not tmux_has(session):
+            tmux_start(session, command)
     deadline = time.time() + wait_s
     while time.time() < deadline:
         if healthy(health_url):

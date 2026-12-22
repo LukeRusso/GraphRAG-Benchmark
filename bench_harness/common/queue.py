@@ -2,15 +2,137 @@
 
 Jobs are JSON files moved between state directories under work/queue/.
 Claiming a job is an atomic rename, so a single worker needs no lock server.
+Every mutation is saved atomically first; a record is appended after, except
+purge, whose tombstone precedes the unlink.
 """
+
+import copy
+import datetime
+import json
+import os
+import sys
+import tempfile
+from contextlib import suppress
+from pathlib import Path
+
+from bench_harness.common import records
 
 STATES = ("pending", "running", "done", "failed", "cancelled")
 
 
+def _now_ts():
+    """Return the current UTC timestamp in ISO form."""
+    return datetime.datetime.now(datetime.UTC).isoformat()
+
+
+def _fsync_dir(directory):
+    """Fsync a directory so a rename inside it survives a crash."""
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _atomic_write_text(path, text):
+    """Write text to path atomically via a same-directory temporary file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(path.parent)
+    finally:
+        if tmp is not None and tmp.exists():
+            tmp.unlink()
+
+
+def _event_from_job(
+    job, action, actor=None, detail=None, exit_code=None, elapsed_s=None
+):
+    """Build a record event from a job dict and transition outcome fields."""
+    if job is None:
+        job = {}
+    params = job.get("params") if isinstance(job.get("params"), dict) else {}
+
+    def pick(*values):
+        """Return the first non-None value."""
+        for value in values:
+            if value is not None:
+                return value
+        return None
+
+    if isinstance(detail, dict):
+        if exit_code is None:
+            exit_code = detail.get("exit_code", detail.get("exit"))
+        if elapsed_s is None:
+            elapsed_s = detail.get("elapsed_s")
+    return {
+        "actor": pick(actor, job.get("actor")),
+        "action": action,
+        "job_id": job.get("id"),
+        "kind": job.get("kind"),
+        "corpus": job.get("corpus"),
+        "arm": pick(job.get("arm"), params.get("arm")),
+        "profile": job.get("profile"),
+        "mode": pick(job.get("mode"), params.get("mode")),
+        "variant": job.get("variant"),
+        "path": job.get("path"),
+        "entry_id": pick(job.get("entry_id"), params.get("entry_id")),
+        "extract_identity": pick(
+            job.get("extract_identity"), params.get("extract_identity")
+        ),
+        "settings_sha256": pick(
+            job.get("settings_sha256"), params.get("settings_sha256")
+        ),
+        "attempt": pick(job.get("attempt"), job.get("attempts", 0)),
+        "exit_code": exit_code,
+        "elapsed_s": elapsed_s,
+        "manifest_path": pick(job.get("manifest_path"), params.get("manifest_path")),
+        "manifest_sha256": pick(
+            job.get("manifest_sha256"), params.get("manifest_sha256")
+        ),
+        "detail": detail,
+    }
+
+
+def _record(work, job, action, actor=None, detail=None, exit_code=None, elapsed_s=None):
+    """Append a queue transition record built from a job."""
+    if action in ("job_enqueued", "job_claimed", "job_updated"):
+        params = copy.deepcopy(job.get("params") or {}) if isinstance(job, dict) else {}
+        if isinstance(detail, dict):
+            detail = {**detail, "params": params}
+        elif detail is None:
+            detail = {"params": params}
+        else:
+            detail = {"result": detail, "params": params}
+    return records.append_record(
+        work,
+        _event_from_job(
+            job,
+            action,
+            actor=actor,
+            detail=detail,
+            exit_code=exit_code,
+            elapsed_s=elapsed_s,
+        ),
+    )
+
+
 def queue_dirs(work):
     """Return the queue state directory paths for a work directory."""
-    from pathlib import Path
-
     base = Path(work) / "queue"
     return {state: base / state for state in STATES}
 
@@ -32,16 +154,13 @@ def find_job(work, job_id):
 
 def load_job(path):
     """Load a job JSON file."""
-    import json
-
-    return json.loads(path.read_text())
+    return json.loads(Path(path).read_text())
 
 
 def save_job(path, job):
-    """Write a job JSON file."""
-    import json
-
-    path.write_text(json.dumps(job, indent=2, sort_keys=True))
+    """Write a job JSON file atomically."""
+    text = json.dumps(job, indent=2, sort_keys=True)
+    _atomic_write_text(path, text)
 
 
 def enqueue(work, job):
@@ -53,9 +172,12 @@ def enqueue(work, job):
     if state == "cancelled":
         path.unlink()
         save_job(queue_dirs(work)["pending"] / f"{job['id']}.json", job)
-        return "replaced-cancelled"
-    save_job(queue_dirs(work)["pending"] / f"{job['id']}.json", job)
-    return "created"
+        outcome = "replaced-cancelled"
+    else:
+        save_job(queue_dirs(work)["pending"] / f"{job['id']}.json", job)
+        outcome = "created"
+    _record(work, job, "job_enqueued", detail={"outcome": outcome})
+    return outcome
 
 
 def list_jobs(work):
@@ -117,57 +239,74 @@ def count_dependents_blocked_by(work, cancelled_ids):
     return sum(1 for _, dep, _ in blocked_jobs(work) if dep in cancelled)
 
 
-def claim(work, job):
-    """Atomically move a pending job to running and stamp it."""
-    import datetime
-
-    pending = queue_dirs(work)["pending"] / f"{job['id']}.json"
-    running = queue_dirs(work)["running"] / f"{job['id']}.json"
+def claim(work, job, actor=None, resolved_params=None):
+    """Atomically move a pending job to running, stamp it, and record the claim."""
+    ensure_dirs(work)
+    job_id = job["id"] if isinstance(job, dict) else str(job)
+    pending = queue_dirs(work)["pending"] / f"{job_id}.json"
+    running = queue_dirs(work)["running"] / f"{job_id}.json"
+    snapshot = copy.deepcopy(load_job(pending))
     pending.rename(running)
-    job = load_job(running)
-    job["started_at"] = datetime.datetime.now(datetime.UTC).isoformat()
-    save_job(running, job)
-    return job
+    claimed = load_job(running)
+    claimed["started_at"] = _now_ts()
+    if actor is not None:
+        claimed["actor"] = actor
+    if resolved_params:
+        claimed.setdefault("params", {}).update(resolved_params)
+    save_job(running, claimed)
+    detail = {"resolved_params": resolved_params} if resolved_params else None
+    try:
+        _record(work, claimed, "job_claimed", actor=actor, detail=detail)
+    except Exception:
+        with suppress(OSError, TypeError, ValueError):
+            save_job(pending, snapshot)
+            if running.exists():
+                running.unlink()
+        raise
+    return claimed
 
 
 def finish(work, job, state, detail):
     """Move a running job to its terminal state with a detail payload."""
-    import datetime
-
-    job["finished_at"] = datetime.datetime.now(datetime.UTC).isoformat()
+    ensure_dirs(work)
+    job["finished_at"] = _now_ts()
     job["result"] = detail
-    save_job(queue_dirs(work)["running"] / f"{job['id']}.json", job)
-    (queue_dirs(work)["running"] / f"{job['id']}.json").rename(
-        queue_dirs(work)[state] / f"{job['id']}.json"
-    )
+    running = queue_dirs(work)["running"] / f"{job['id']}.json"
+    save_job(running, job)
+    os.replace(running, queue_dirs(work)[state] / f"{job['id']}.json")
+    _record(work, job, "job_finished", detail=detail)
     return job
 
 
 def fail(work, job, detail):
     """Record a failed attempt; requeue or terminally fail the job."""
+    ensure_dirs(work)
     job["attempts"] = job.get("attempts", 0) + 1
     if job["attempts"] >= job.get("max_attempts", 3):
         return finish(work, job, "failed", detail)
     job["last_error"] = detail
-    save_job(queue_dirs(work)["running"] / f"{job['id']}.json", job)
-    (queue_dirs(work)["running"] / f"{job['id']}.json").rename(
-        queue_dirs(work)["pending"] / f"{job['id']}.json"
-    )
+    running = queue_dirs(work)["running"] / f"{job['id']}.json"
+    save_job(running, job)
+    os.replace(running, queue_dirs(work)["pending"] / f"{job['id']}.json")
+    if isinstance(detail, dict):
+        record_detail = {**detail, "requeued": True}
+    else:
+        record_detail = {"result": detail, "requeued": True}
+    _record(work, job, "job_finished", detail=record_detail)
     return job
 
 
 def cancel(work, job_id):
     """Move a job in any state except cancelled to cancelled, stamped with cancelled_at."""
-    import datetime
-
     state, path = find_job(work, job_id)
     if state is None or state == "cancelled":
         return False
     ensure_dirs(work)
     job = load_job(path)
-    job["cancelled_at"] = datetime.datetime.now(datetime.UTC).isoformat()
+    job["cancelled_at"] = _now_ts()
     save_job(queue_dirs(work)["cancelled"] / f"{job_id}.json", job)
     path.unlink()
+    _record(work, job, "job_cancelled", detail={"from_state": state})
     return True
 
 
@@ -180,18 +319,26 @@ def retry(work, job_id, keep_attempts=False):
     job = load_job(path)
     if not keep_attempts:
         job["attempts"] = 0
-    for key in ("started_at", "finished_at", "last_error", "cancelled_at"):
+    for key in ("started_at", "finished_at", "last_error", "cancelled_at", "actor"):
         job.pop(key, None)
     save_job(queue_dirs(work)["pending"] / f"{job_id}.json", job)
     path.unlink()
+    _record(
+        work,
+        job,
+        "job_retried",
+        detail={"from_state": state, "keep_attempts": bool(keep_attempts)},
+    )
     return True
 
 
 def purge(work, job_id):
-    """Permanently delete a job file from any state."""
+    """Permanently delete a job file from any state, tombstoned first."""
     state, path = find_job(work, job_id)
     if state is None:
         return False
+    job = load_job(path)
+    _record(work, job, "job_purged", detail={"from_state": state})
     path.unlink()
     return True
 
@@ -204,6 +351,7 @@ def set_priority(work, job_id, priority):
     job = load_job(path)
     job["priority"] = priority
     save_job(path, job)
+    _record(work, job, "job_updated", detail={"priority": priority})
     return True
 
 
@@ -215,6 +363,7 @@ def set_param(work, job_id, name, value):
     job = load_job(path)
     job.setdefault("params", {})[name] = value
     save_job(path, job)
+    _record(work, job, "job_updated", detail={"param": name, "value": value})
     return True
 
 
@@ -227,17 +376,52 @@ def drop_dep_prefix(work, job_id, prefix):
     deps = [dep for dep in job.get("depends_on", []) if not dep.startswith(prefix)]
     if len(deps) == len(job.get("depends_on", [])):
         return False
+    dropped = [dep for dep in job.get("depends_on", []) if dep.startswith(prefix)]
     job["depends_on"] = deps
     save_job(path, job)
+    _record(
+        work,
+        job,
+        "job_updated",
+        detail={"drop_dep_prefix": prefix, "dropped": dropped},
+    )
     return True
 
 
-def recover(work):
+def _last_claim_actor(work, job_id):
+    """Return the actor of the latest job_claimed record for a job, or None."""
+    claims = [
+        record
+        for record in records.records_for_job(work, job_id)
+        if record.get("action") == "job_claimed"
+    ]
+    return claims[-1].get("actor") if claims else None
+
+
+def recover(work, actor=None):
     """Return jobs left in running by a dead worker back to pending."""
     ensure_dirs(work)
     recovered = []
-    for path in list(queue_dirs(work)["running"].glob("*.json")):
+    left = []
+    for path in sorted(queue_dirs(work)["running"].glob("*.json")):
         job = load_job(path)
-        path.rename(queue_dirs(work)["pending"] / path.name)
+        previous_actor = _last_claim_actor(work, job["id"])
+        if actor is not None and previous_actor is not None and previous_actor != actor:
+            left.append((job["id"], previous_actor))
+            continue
+        os.replace(path, queue_dirs(work)["pending"] / path.name)
         recovered.append(job["id"])
+        _record(
+            work,
+            job,
+            "job_recovered",
+            actor=actor,
+            detail={"previous_actor": previous_actor},
+        )
+    for job_id, previous_actor in left:
+        print(
+            f"warning: leaving running job {job_id} claimed by {previous_actor}",
+            file=sys.stderr,
+            flush=True,
+        )
     return recovered

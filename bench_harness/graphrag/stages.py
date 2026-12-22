@@ -1,5 +1,8 @@
 """Query, scoring, and status commands for the Bench harness."""
 
+from pathlib import Path
+
+from bench_harness.common import ledger
 from bench_harness.graphrag.support import (
     corpus_names,
     gpu_snapshot,
@@ -7,18 +10,11 @@ from bench_harness.graphrag.support import (
     is_indexed,
     load_profile,
     questions_file,
+    sha256_file,
     sync_paths,
     write_json,
 )
-from bench_harness.graphrag.variants import (
-    downstream_variant_for,
-    frozen_extract_variant,
-    localise_settings,
-    resolve_extract_identity,
-    settings_for,
-    settings_sha_for,
-    variant_for,
-)
+from bench_harness.graphrag.variants import entry_id_for, localise_settings
 
 
 def _args_runtime(args):
@@ -42,48 +38,131 @@ def _ensure_server(profile):
         )
 
 
-def _append_ledger(work, entry):
-    """Append one ledger entry, warning instead of failing the stage."""
-    try:
-        from bench_harness.common.ledger import append_entry
+def _profile_name(profile):
+    """Return the profile name from a loaded profile mapping or name."""
+    return profile.get("profile") if isinstance(profile, dict) else profile
 
-        append_entry(work, entry)
+
+def _work_relative(work, path):
+    """Return path relative to work when it lies inside it."""
+    path = Path(path)
+    try:
+        return str(path.relative_to(Path(work)))
+    except ValueError:
+        return str(path)
+
+
+def _job_fields(args):
+    """Return (job_id, attempt) carried by args or the environment."""
+    import os
+
+    job_id = getattr(args, "job_id", None) or os.environ.get("BENCH_JOB_ID")
+    attempt = getattr(args, "attempt", None)
+    if attempt is None:
+        attempt = getattr(args, "job_attempt", None)
+    if attempt is None and os.environ.get("BENCH_JOB_ATTEMPT"):
+        try:
+            attempt = int(os.environ["BENCH_JOB_ATTEMPT"])
+        except ValueError:
+            attempt = None
+    return job_id, attempt
+
+
+def emit_stage_completed(work, event, skip_hit=False):
+    """Append one stage_completed record, warning instead of failing the stage."""
+    event = dict(event)
+    event["action"] = "stage_completed"
+    entry_id = event.get("entry_id")
+    if skip_hit and entry_id:
+        existing = ledger.lookup_entry(work, entry_id)
+        if existing is not None:
+            for field in ("ts", "elapsed_s", "job_id", "attempt"):
+                if existing.get(field) is not None:
+                    event[field] = existing[field]
+    try:
+        return ledger.append_entry(work, event)
     except (OSError, TypeError, ValueError) as exc:
         print(f"warning: ledger append failed: {exc}", flush=True)
+        return None
 
 
-def _record_ledger(
-    work, kind, corpus, arm, profile, variant, index_dir, exit_code, elapsed_s, runtime
+def stage_event(
+    work,
+    args,
+    kind,
+    corpus,
+    arm,
+    profile,
+    variant,
+    path,
+    entry_id,
+    settings_sha256,
+    extract_identity,
+    manifest_path,
+    mode=None,
+    exit_code=0,
+    elapsed_s=None,
+    detail=None,
 ):
-    """Append a stage ledger entry with recomputed settings identity."""
-    try:
-        identity = ""
-        if arm:
-            hint = frozen_extract_variant(work, profile, runtime=runtime)
-            identity = resolve_extract_identity(work, corpus, hint)
-        try:
-            sha = settings_sha_for(index_dir, work=work, corpus=corpus)
-        except (AttributeError, KeyError, OSError, TypeError, ValueError):
-            sha = None
-        _append_ledger(
-            work,
-            {
-                "kind": kind,
-                "corpus": corpus,
-                "arm": arm,
-                "profile": profile.get("profile")
-                if isinstance(profile, dict)
-                else None,
-                "variant": variant,
-                "settings_sha256": sha
-                or (variant.rsplit("-", 1)[-1] if variant else None),
-                "extract_identity": identity or None,
-                "exit_code": exit_code,
-                "elapsed_s": elapsed_s,
-            },
+    """Build a full stage_completed record event for one stage outcome."""
+    job_id, attempt = _job_fields(args) if args is not None else (None, None)
+    return {
+        "job_id": job_id,
+        "kind": kind,
+        "corpus": corpus,
+        "arm": arm,
+        "profile": _profile_name(profile),
+        "mode": mode,
+        "variant": variant,
+        "path": _work_relative(work, path) if path else None,
+        "entry_id": entry_id,
+        "extract_identity": extract_identity,
+        "settings_sha256": settings_sha256,
+        "attempt": attempt,
+        "exit_code": exit_code,
+        "elapsed_s": elapsed_s,
+        "manifest_path": _work_relative(work, manifest_path) if manifest_path else None,
+        "manifest_sha256": sha256_file(manifest_path) if manifest_path else None,
+        "detail": detail,
+    }
+
+
+def resolve_entry(work, entry_id, what="index"):
+    """Resolve one ledger entry to its record and directory, failing loudly."""
+    if not entry_id:
+        raise SystemExit(f"missing entry id for {what}")
+    record = ledger.lookup_entry(work, entry_id)
+    if record is None or not record.get("path"):
+        raise SystemExit(f"missing ledger entry {entry_id} for {what}")
+    index_dir = Path(work) / record["path"]
+    if not index_dir.is_dir():
+        raise SystemExit(
+            f"ledger entry {entry_id} for {what} points at missing dir {index_dir}"
         )
-    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
-        print(f"warning: ledger append failed: {exc}", flush=True)
+    return record, index_dir
+
+
+def index_record_for(args, corpus, profile, arm):
+    """Return (record, index_dir) for a query/score predecessor, or (None, None)."""
+    entry_id = getattr(args, "index_entry_id", None) or getattr(
+        args, "input_entry_id", None
+    )
+    if entry_id:
+        return resolve_entry(args.work, entry_id, what=f"{corpus} index")
+    kind = "build_communities" if arm else "build_index"
+    record = ledger.entry_for(
+        args.work,
+        corpus=corpus,
+        kind=kind,
+        arm=arm,
+        profile=_profile_name(profile),
+    )
+    if record is None or not record.get("path"):
+        return None, None
+    index_dir = Path(args.work) / record["path"]
+    if not index_dir.is_dir():
+        return None, None
+    return record, index_dir
 
 
 def expected_questions(bench_root, corpus):
@@ -113,17 +192,14 @@ def run_queries(args):
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     only = getattr(args, "only", None)
     failed = False
-    variant = None
-    resolved_variant = None
     for corpus in corpora:
-        variant = variant_for(profile, arm, corpus, args.work, runtime)
-        if variant is None:
-            print(f"skip unindexed {corpus} ({variant})")
+        record, index_dir = index_record_for(args, corpus, profile, arm)
+        if record is None:
+            print(f"skip unindexed {corpus}")
             if only and corpus == only:
                 failed = True
             continue
-        resolved_variant = variant
-        index_dir = args.work / "indexes" / corpus / variant
+        variant = record.get("variant") or index_dir.name
         if not is_indexed(index_dir):
             print(f"skip unindexed {corpus} ({variant})")
             if only and corpus == only:
@@ -215,38 +291,48 @@ def run_queries(args):
             usage["gpu_before"] = gpu_before
         if gpu_after is not None:
             usage["gpu_after"] = gpu_after
-        write_json(args.work / "manifests" / f"usage-{corpus}-{args.mode}.json", usage)
-        _record_ledger(
-            args.work,
+        manifest_path = args.work / "manifests" / f"usage-{corpus}-{args.mode}.json"
+        write_json(manifest_path, usage)
+        query_entry_id = entry_id_for(
             "query",
             corpus,
             arm,
-            profile,
-            variant,
-            index_dir,
-            returncode,
-            usage["elapsed_s"],
-            runtime,
+            _profile_name(profile),
+            record.get("settings_sha256"),
+            record.get("extract_identity"),
+            f"{variant}-{args.mode}",
+        )
+        emit_stage_completed(
+            args.work,
+            stage_event(
+                args.work,
+                args,
+                "query",
+                corpus,
+                arm,
+                profile,
+                variant,
+                results,
+                query_entry_id,
+                record.get("settings_sha256"),
+                record.get("extract_identity"),
+                manifest_path,
+                mode=args.mode,
+                exit_code=returncode,
+                elapsed_s=usage["elapsed_s"],
+                detail={"index_entry_id": record.get("entry_id")},
+            ),
         )
         print(f"ran {corpus} exit={returncode} elapsed={usage['elapsed_s']}s")
         if returncode != 0:
             failed = True
         if args.sync_to:
             sync_paths(
-                [
-                    results,
-                    sidecar,
-                    args.work / "manifests" / f"usage-{corpus}-{args.mode}.json",
-                ],
+                [results, sidecar, manifest_path],
                 args.sync_to,
             )
     if failed:
         raise SystemExit(1)
-    if not args.dry_run:
-        write_json(
-            args.work / "manifests" / f"query-complete-{args.mode}.json",
-            {"mode": args.mode, "variant": resolved_variant},
-        )
 
 
 def run_score(args):
@@ -266,16 +352,52 @@ def run_score(args):
         corpus = results.stem
         if getattr(args, "only", None) and corpus != args.only:
             continue
-        variant = variant_for(profile, arm, corpus, args.work, runtime)
-        if variant is None:
-            print(f"skip unindexed {corpus} ({variant})")
+        record, index_dir = index_record_for(args, corpus, profile, arm)
+        if record is None:
+            print(f"skip unindexed {corpus}")
             continue
-        if not is_indexed(args.work / "indexes" / corpus / variant):
+        variant = record.get("variant") or index_dir.name
+        if not is_indexed(index_dir):
             print(f"skip unindexed {corpus} ({variant})")
             continue
         out_dir = args.work / "scores" / args.judge_label / args.mode / corpus
+        score_entry_id = entry_id_for(
+            "score",
+            corpus,
+            arm,
+            _profile_name(profile),
+            record.get("settings_sha256"),
+            record.get("extract_identity"),
+            f"{variant}-{args.mode}-score",
+        )
+        detail = {
+            "index_entry_id": record.get("entry_id"),
+            "query_entry_id": getattr(args, "query_entry_id", None),
+        }
         if (out_dir / "summary.json").exists() and not args.force:
             print(f"skip scored {corpus}")
+            emit_stage_completed(
+                args.work,
+                stage_event(
+                    args.work,
+                    args,
+                    "score",
+                    corpus,
+                    arm,
+                    profile,
+                    variant,
+                    out_dir / "summary.json",
+                    score_entry_id,
+                    record.get("settings_sha256"),
+                    record.get("extract_identity"),
+                    out_dir / "summary.json",
+                    mode=args.mode,
+                    exit_code=0,
+                    elapsed_s=0,
+                    detail=detail,
+                ),
+                skip_hit=True,
+            )
             scored = True
             continue
         print(f"score {corpus} dry_run={args.dry_run}")
@@ -320,17 +442,31 @@ def run_score(args):
             )
         elapsed_s = round(time.time() - started)
         print(f"scored {corpus} exit={result.returncode}")
-        _record_ledger(
+        manifest_path = (
+            out_dir / "summary.json"
+            if (out_dir / "summary.json").exists()
+            else out_dir / "raw_log.jsonl"
+        )
+        emit_stage_completed(
             args.work,
-            "score",
-            corpus,
-            arm,
-            profile,
-            variant,
-            args.work / "indexes" / corpus / variant,
-            result.returncode,
-            elapsed_s,
-            runtime,
+            stage_event(
+                args.work,
+                args,
+                "score",
+                corpus,
+                arm,
+                profile,
+                variant,
+                out_dir,
+                score_entry_id,
+                record.get("settings_sha256"),
+                record.get("extract_identity"),
+                manifest_path,
+                mode=args.mode,
+                exit_code=result.returncode,
+                elapsed_s=elapsed_s,
+                detail=detail,
+            ),
         )
         scored = True
         if result.returncode != 0:
@@ -344,48 +480,67 @@ def run_score(args):
 
 
 def cmd_status(args):
-    """Print the corpus x stage completion matrix."""
-
+    """Print the corpus x stage completion matrix from the ledger."""
     runtime = _args_runtime(args)
     profile = load_profile(args.profile, runtime)
+    profile_name = _profile_name(profile)
     arm = getattr(args, "arm", None)
-    if arm:
-        extract_variant = frozen_extract_variant(args.work, profile, runtime=runtime)
-        corpora = corpus_names(args.work)
-        identity = (
-            resolve_extract_identity(args.work, corpora[0], extract_variant)
-            if corpora
-            else None
+    corpora = corpus_names(args.work)
+    header_record = None
+    if corpora:
+        header_record = ledger.entry_for(
+            args.work,
+            corpus=corpora[0],
+            kind="build_communities" if arm else "build_index",
+            arm=arm,
+            profile=profile_name,
         )
-        header_variant = downstream_variant_for(
-            profile, arm, extract_variant, runtime=runtime, extract_identity=identity
-        )
-    else:
-        header_variant = settings_for(profile, "metrics", runtime=runtime)[1]
+    if header_record is None:
+        entries = [
+            entry
+            for entry in ledger.read_entries(args.work)
+            if entry.get("profile") == profile_name
+            and (not arm or entry.get("arm") == arm)
+        ]
+        header_record = entries[0] if entries else None
+    header_variant = header_record.get("variant") if header_record else "-"
     print(f"variant={header_variant} profile={args.profile} arm={arm or '-'}")
-    for corpus in corpus_names(args.work):
-        variant = variant_for(profile, arm, corpus, args.work, runtime)
+    for corpus in corpora:
         if arm:
-            extract_variant = frozen_extract_variant(
-                args.work, profile, runtime=runtime
+            extract_record = ledger.entry_for(
+                args.work, corpus=corpus, kind="extract_graph"
+            )
+            arm_record = ledger.entry_for(
+                args.work,
+                corpus=corpus,
+                kind="build_communities",
+                arm=arm,
+                profile=profile_name,
             )
             extracted = (
                 "extracted"
-                if is_extracted(args.work / "indexes" / corpus / extract_variant)
+                if extract_record is not None
+                and is_extracted(Path(args.work) / extract_record["path"])
                 else "missing"
             )
             armed = (
                 "armed"
-                if variant is not None
-                and is_indexed(args.work / "indexes" / corpus / variant)
+                if arm_record is not None
+                and is_indexed(Path(args.work) / arm_record["path"])
                 else "missing"
             )
             print(f"{corpus:14s} extract={extracted:10s} arm={armed:8s}")
             continue
+        index_record = ledger.entry_for(
+            args.work,
+            corpus=corpus,
+            kind="build_index",
+            profile=profile_name,
+        )
         indexed = (
             "indexed"
-            if variant is not None
-            and is_indexed(args.work / "indexes" / corpus / variant)
+            if index_record is not None
+            and is_indexed(Path(args.work) / index_record["path"])
             else "missing"
         )
         counts = {}

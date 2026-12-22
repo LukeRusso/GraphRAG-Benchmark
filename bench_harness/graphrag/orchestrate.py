@@ -3,7 +3,8 @@
 Storage layout under the work directory:
 
     inputs/<corpus>.txt
-    manifests/{corpus,questions}.json, build_index-<corpus>-<variant>.json, usage-*.json, build_index/query-complete markers
+    manifests/{corpus,questions}.json, build_index-<corpus>-<variant>.json, usage-*.json
+    records/<sha256>.json (append-only; ledger.jsonl is its materialised view)
     indexes/<corpus>/<variant>/{settings.yaml,provenance.json,input/,output/,cache/,metrics/,logs/}
     results/<mode>/<corpus>.json + <corpus>.sidecar.jsonl
     scores/<judge>/<mode>/<corpus>/{generation,retrieval,summary,provenance,truncations}.json
@@ -44,6 +45,12 @@ def build_parser():
     parser.add_argument("--api-key", default="localdummy")
     parser.add_argument("--sync-to", default=None)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--input-entry-id", default=None)
+    parser.add_argument("--index-entry-id", default=None)
+    parser.add_argument("--extract-entry-id", default=None)
+    parser.add_argument("--query-entry-id", default=None)
+    parser.add_argument("--job-id", default=None)
+    parser.add_argument("--attempt", type=int, default=None)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("build_index").add_argument("--only", default=None)
     sub.add_parser("extract_graph").add_argument("--only", default=None)
@@ -121,6 +128,8 @@ def build_parser():
     queue_p.add_argument("--drop-dep-prefix", action="append", default=None)
     worker_p = sub.add_parser("worker")
     worker_p.add_argument("--poll-seconds", type=int, default=15)
+    worker_p.add_argument("--once", action="store_true")
+    worker_p.add_argument("--time-budget-s", type=int, default=None)
     ledger_p = sub.add_parser("ledger")
     ledger_p.add_argument(
         "ledger_action", nargs="?", default="list", choices=["list", "merge"]
@@ -147,7 +156,9 @@ def main(argv=None):
         "worker": cmd_worker,
         "ledger": cmd_ledger,
     }[args.command]
-    handler(args)
+    result = handler(args)
+    if isinstance(result, int) and not isinstance(result, bool):
+        raise SystemExit(result)
 
 
 if __name__ == "__main__":

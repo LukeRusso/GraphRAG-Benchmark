@@ -1,11 +1,99 @@
 """Job enqueueing for the Bench harness."""
 
+from pathlib import Path
+
+from bench_harness.common import ledger, records
+from bench_harness.graphrag.profile_settings import extract_graph_settings
 from bench_harness.graphrag.support import corpus_names, load_profile
 from bench_harness.graphrag.variants import (
-    downstream_variant_for,
-    frozen_extract_variant,
+    canonical_hash_full,
+    downstream_variant,
+    extract_identity_for_settings,
+    extract_settings_for,
     settings_for,
 )
+
+
+def _known_entry(work, **wanted):
+    """Return the entry id recorded for wanted stamps, or None."""
+    record = ledger.entry_for(work, **wanted)
+    return record.get("entry_id") if record else None
+
+
+def _known_query(work, corpus, mode, arm, profile):
+    """Return (query_entry_id, index_entry_id) from query records, or (None, None)."""
+    found = [
+        record
+        for record in records.read_records(work)
+        if record.get("action") == "stage_completed"
+        and record.get("kind") == "query"
+        and record.get("corpus") == corpus
+        and record.get("mode") == mode
+        and record.get("arm") == arm
+        and record.get("profile") == profile
+        and record.get("exit_code") == 0
+        and record.get("entry_id")
+    ]
+    if not found:
+        return None, None
+    latest = found[-1]
+    detail = latest.get("detail") if isinstance(latest.get("detail"), dict) else {}
+    return latest["entry_id"], detail.get("index_entry_id")
+
+
+def stamp_job_params(work, jobs):
+    """Stamp already-known predecessor entry ids onto job params, else null."""
+    for job in jobs:
+        params = job.setdefault("params", {})
+        kind = job.get("kind")
+        corpus = job.get("corpus")
+        arm = params.get("arm") or job.get("arm")
+        profile = job.get("profile")
+        if kind in ("extract_graph", "build_index"):
+            params["entry_id"] = params.get("entry_id") or _known_entry(
+                work, corpus=corpus, kind=kind, profile=profile
+            )
+        elif kind == "build_communities":
+            extract_entry_id = params.get("extract_entry_id") or _known_entry(
+                work, corpus=corpus, kind="extract_graph"
+            )
+            params["extract_entry_id"] = extract_entry_id
+            params["input_entry_id"] = extract_entry_id
+            params["entry_id"] = params.get("entry_id") or _known_entry(
+                work,
+                corpus=corpus,
+                kind=kind,
+                arm=arm,
+                profile=profile,
+            )
+        elif kind == "query":
+            index_kind = "build_communities" if arm else "build_index"
+            index_entry_id = params.get("index_entry_id") or _known_entry(
+                work,
+                corpus=corpus,
+                kind=index_kind,
+                arm=arm,
+                profile=profile,
+            )
+            params["index_entry_id"] = index_entry_id
+            params["input_entry_id"] = index_entry_id
+        elif kind == "score":
+            query_entry_id, index_entry_id = _known_query(
+                work, corpus, params.get("mode"), arm, profile
+            )
+            if not index_entry_id:
+                index_kind = "build_communities" if arm else "build_index"
+                index_entry_id = _known_entry(
+                    work,
+                    corpus=corpus,
+                    kind=index_kind,
+                    arm=arm,
+                    profile=profile,
+                )
+            params["query_entry_id"] = params.get("query_entry_id") or query_entry_id
+            params["index_entry_id"] = params.get("index_entry_id") or index_entry_id
+            params["input_entry_id"] = params["index_entry_id"]
+    return jobs
 
 
 def make_job(
@@ -46,9 +134,22 @@ def pipeline_jobs(args, corpora):
     jobs = []
     for corpus in corpora:
         if getattr(args, "arm", None):
-            extract_variant = frozen_extract_variant(
-                args.work, profile, runtime=runtime
+            extract_settings = extract_graph_settings(profile, "metrics")
+            extract_token = extract_identity_for_settings(extract_settings)
+            extract_variant = extract_settings_for(profile, "metrics", runtime=runtime)[
+                1
+            ]
+            known_extract = ledger.entry_for(
+                args.work,
+                corpus=corpus,
+                kind="extract_graph",
+                settings_sha256=canonical_hash_full(extract_settings),
+                extract_identity=extract_token,
+                profile=profile["profile"],
             )
+            if known_extract is not None:
+                extract_token = known_extract.get("extract_identity") or extract_token
+                extract_variant = Path(known_extract["path"]).name
             extract_job = make_job(
                 "extract_graph",
                 corpus,
@@ -57,9 +158,7 @@ def pipeline_jobs(args, corpora):
                 priority=100,
             )
             jobs.append(extract_job)
-            arm_variant = downstream_variant_for(
-                profile, args.arm, extract_variant, runtime=runtime
-            )
+            arm_variant = downstream_variant(profile, args.arm, extract_token)
             arm_job = make_job(
                 "build_communities",
                 corpus,
@@ -146,7 +245,7 @@ def pipeline_jobs(args, corpora):
                     },
                 )
             )
-    return jobs
+    return stamp_job_params(args.work, jobs)
 
 
 def cmd_enqueue(args):
@@ -168,15 +267,28 @@ def cmd_enqueue(args):
         grouped = job_queue.list_jobs(args.work)
         existing = {job["id"] for jobs in grouped.values() for job in jobs}
         index_id = make_job("build_index", args.only, profile["profile"], variant)["id"]
-        extract_variant = frozen_extract_variant(args.work, profile, runtime=runtime)
+        extract_settings = extract_graph_settings(profile, "metrics")
+        extract_token = extract_identity_for_settings(extract_settings)
+        extract_variant = extract_settings_for(profile, "metrics", runtime=runtime)[1]
+        known_extract = ledger.entry_for(
+            args.work,
+            corpus=args.only,
+            kind="extract_graph",
+            settings_sha256=canonical_hash_full(extract_settings),
+            extract_identity=extract_token,
+            profile=profile["profile"],
+        )
+        if known_extract is None:
+            known_extract = ledger.entry_for(
+                args.work, corpus=args.only, kind="extract_graph"
+            )
+        if known_extract is not None:
+            extract_token = known_extract.get("extract_identity") or extract_token
+            extract_variant = Path(known_extract["path"]).name
         extract_id = make_job(
             "extract_graph", args.only, profile["profile"], extract_variant
         )["id"]
-        arm_variant = (
-            downstream_variant_for(profile, arm, extract_variant, runtime=runtime)
-            if arm
-            else None
-        )
+        arm_variant = downstream_variant(profile, arm, extract_token) if arm else None
         arm_id = make_job(
             "build_communities",
             args.only,
@@ -264,6 +376,7 @@ def cmd_enqueue(args):
                     },
                 )
             ]
+    stamp_job_params(args.work, jobs)
     statuses = [job_queue.enqueue(args.work, job) for job in jobs]
     print(
         f"enqueued {statuses.count('created')} new jobs "

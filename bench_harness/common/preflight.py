@@ -165,19 +165,49 @@ def check_env(profile, env=None):
 
 
 def check_settings(profile, runtime=None):
-    """Check a profile translates to settings and a downstream variant."""
+    """Check creation stamps render for index, extract, and downstream settings."""
     from bench_harness.common.runtime import load_runtime
-    from bench_harness.graphrag.variants import downstream_variant_for, settings_for
+    from bench_harness.graphrag.profile_settings import (
+        extract_graph_settings,
+        post_extract_settings,
+    )
+    from bench_harness.graphrag.variants import (
+        arm_config_for,
+        creation_stamp,
+        downstream_variant,
+        extract_identity_for_settings,
+        settings_for,
+    )
 
     runtime = load_runtime() if runtime is None else runtime
+
+    def _downstream_stamp():
+        """Mint the downstream creation stamp from the extract identity token."""
+        token = extract_identity_for_settings(
+            extract_graph_settings(profile, "metrics")
+        )
+        settings = post_extract_settings(
+            profile,
+            arm_config_for(profile, "leiden"),
+            "extract-placeholder/output",
+            "metrics",
+        )
+        stamp = creation_stamp(
+            "build_communities",
+            "x",
+            "leiden",
+            profile,
+            settings,
+            token,
+            downstream_variant(profile, "leiden", token),
+        )
+        return stamp["variant"] + ":" + stamp["entry_id"][:12]
+
     index_settings_check = _attempt(
         "settings:index_settings",
         lambda: settings_for(profile, "metrics", runtime=runtime)[1],
     )
-    variant = _attempt(
-        "settings:downstream_variant",
-        lambda: downstream_variant_for(profile, "leiden", "x", runtime=runtime),
-    )
+    variant = _attempt("settings:downstream_variant", _downstream_stamp)
     return [index_settings_check, variant]
 
 

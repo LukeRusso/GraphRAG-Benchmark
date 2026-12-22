@@ -248,6 +248,7 @@ def test_ensure_restarts_dead_server(monkeypatch):
         lambda: calls.__setitem__("kills", calls["kills"] + 1),
     )
     monkeypatch.setattr(watchdog, "tmux_has", lambda session: False)
+    monkeypatch.setattr(watchdog.shutil, "which", lambda name: "/usr/bin/tmux")
 
     def record_start(session, command):
         calls["starts"] += 1
@@ -264,3 +265,62 @@ def test_ensure_restarts_dead_server(monkeypatch):
     }
     assert ensure_server_for_profile(profile, wait_s=600) is True
     assert calls == {"kills": 2, "starts": 1}
+
+
+def test_ensure_direct_spawn_when_tmux_absent(monkeypatch):
+    """Without tmux, ensure spawns directly and replaces the prior process."""
+    clock = [0.0]
+    instances = []
+
+    class FakePopen:
+        """Stand-in for subprocess.Popen recording spawn and termination."""
+
+        def __init__(self, command, **kwargs):
+            """Record one spawn and mark the server healthy."""
+            self.command = command
+            self.kwargs = kwargs
+            self.terminated = False
+            instances.append(self)
+            clock[0] = 130.0
+
+        def poll(self):
+            """Report running until terminated."""
+            return 0 if self.terminated else None
+
+        def terminate(self):
+            """Mark this fake process terminated."""
+            self.terminated = True
+
+        def wait(self, timeout=None):
+            """Report a clean exit."""
+            return 0
+
+    monkeypatch.setattr(watchdog.shutil, "which", lambda name: None)
+    monkeypatch.setattr(watchdog.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(watchdog, "healthy", lambda url: clock[0] >= 15)
+    monkeypatch.setattr(watchdog, "log", lambda message: None)
+    monkeypatch.setattr(watchdog, "kill_server_processes", lambda: None)
+    monkeypatch.setattr(watchdog, "BOOT_GRACE_POLLS", 2)
+    monkeypatch.setattr("time.time", lambda: clock[0])
+    monkeypatch.setattr(
+        "time.sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+    profile = {
+        "serve": {
+            "session": "vllm34",
+            "command": "vllm serve m >> /tmp/server.log 2>&1",
+            "health_url": "http://h/v1/models",
+        }
+    }
+    assert ensure_server_for_profile(profile, wait_s=600) is True
+    assert watchdog._DIRECT_PROCS["vllm34"] is instances[0]
+    assert instances[0].kwargs["shell"] is True
+    assert instances[0].kwargs["executable"] == "/bin/bash"
+    clock[0] = 0.0
+    assert ensure_server_for_profile(profile, wait_s=600) is True
+    assert len(instances) == 2
+    assert instances[0].terminated is True
+    assert watchdog._DIRECT_PROCS["vllm34"] is instances[1]
+    watchdog._kill_direct_procs()
+    assert watchdog._DIRECT_PROCS == {}
+    assert instances[1].terminated is True

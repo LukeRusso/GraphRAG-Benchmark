@@ -53,15 +53,22 @@ def verify_arm(work, corpus=None, variant=None, index_dir=None):
 
 
 def verify_arm_resolved(work, corpus, profile, arm="leiden", runtime=None):
-    """Return True when a resolvable arm index is complete."""
+    """Return True when a ledger-resolved arm index is complete."""
     from pathlib import Path
 
-    from bench_harness.graphrag.variants import variant_for
+    from bench_harness.common import ledger
 
-    variant = variant_for(profile, arm, corpus, work, runtime)
-    if variant is None:
+    profile_name = profile.get("profile") if isinstance(profile, dict) else profile
+    record = ledger.entry_for(
+        work,
+        corpus=corpus,
+        kind="build_communities",
+        arm=arm,
+        profile=profile_name,
+    )
+    if record is None or not record.get("path"):
         return False
-    index_dir = Path(work) / "indexes" / corpus / variant
+    index_dir = Path(work) / record["path"]
     return verify_arm(work, corpus, index_dir=index_dir)
 
 
@@ -111,16 +118,34 @@ def verify_score(work, corpus=None, summary_path=None):
 
 def build_jobs(work, corpus, reader_profile, extract_profile, runtime=None):
     """Build the extract, arm, run, and score jobs for the smoke pipeline."""
-    from bench_harness.graphrag.enqueue import make_job
+    from pathlib import Path
+
+    from bench_harness.common import ledger
+    from bench_harness.graphrag.enqueue import make_job, stamp_job_params
+    from bench_harness.graphrag.profile_settings import extract_graph_settings
     from bench_harness.graphrag.variants import (
-        downstream_variant_for,
+        canonical_hash_full,
+        downstream_variant,
+        extract_identity_for_settings,
         extract_settings_for,
-        frozen_extract_variant,
     )
 
     _, extract_variant = extract_settings_for(
         extract_profile, "metrics", runtime=runtime
     )
+    extract_settings = extract_graph_settings(extract_profile, "metrics")
+    extract_token = extract_identity_for_settings(extract_settings)
+    known_extract = ledger.entry_for(
+        work,
+        corpus=corpus,
+        kind="extract_graph",
+        settings_sha256=canonical_hash_full(extract_settings),
+        extract_identity=extract_token,
+        profile=extract_profile["profile"],
+    )
+    if known_extract is not None:
+        extract_token = known_extract.get("extract_identity") or extract_token
+        extract_variant = Path(known_extract["path"]).name
     extract_job = make_job(
         "extract_graph",
         corpus,
@@ -128,10 +153,7 @@ def build_jobs(work, corpus, reader_profile, extract_profile, runtime=None):
         extract_variant,
         priority=100,
     )
-    frozen_variant = frozen_extract_variant(work, reader_profile, runtime=runtime)
-    arm_variant = downstream_variant_for(
-        reader_profile, "leiden", frozen_variant, runtime=runtime
-    )
+    arm_variant = downstream_variant(reader_profile, "leiden", extract_token)
     arm_job = make_job(
         "build_communities",
         corpus,
@@ -169,7 +191,8 @@ def build_jobs(work, corpus, reader_profile, extract_profile, runtime=None):
             "max_concurrent": 16,
         },
     )
-    return [extract_job, arm_job, run_job, score_job], extract_variant, arm_variant
+    jobs = [extract_job, arm_job, run_job, score_job]
+    return stamp_job_params(work, jobs), extract_variant, arm_variant
 
 
 def enqueue_missing(work, job):

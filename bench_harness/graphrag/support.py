@@ -1,5 +1,10 @@
 """Shared helpers for Bench harness stages and jobs."""
 
+import json
+import os
+import tempfile
+from pathlib import Path
+
 
 def load_profile(path, runtime=None):
     """Load a profile YAML file."""
@@ -35,9 +40,43 @@ def questions_file(bench_root, corpus):
 
 
 def write_json(path, payload):
-    """Write a JSON payload, creating parent directories."""
+    """Write a JSON payload atomically, creating parent directories."""
+    path = Path(path)
+    text = json.dumps(payload, indent=2, default=str)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(__import__("json").dumps(payload, indent=2, default=str))
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        if tmp is not None and tmp.exists():
+            tmp.unlink()
+
+
+def sha256_file(path):
+    """Return the sha256 hex digest of a file, or None when absent."""
+    import hashlib
+
+    path = Path(path)
+    if not path.exists():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def parquet_counts(index_dir):

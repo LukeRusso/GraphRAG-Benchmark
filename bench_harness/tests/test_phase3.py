@@ -104,8 +104,11 @@ def test_canonical_hash_differs_with_temperature():
     assert variants.canonical_hash(settings) != variants.canonical_hash(changed)
 
 
-def test_provenance_write_and_variant_for_match(tmp_path):
-    """Provenance resolves a matching variant and rejects a mismatched one."""
+def test_provenance_stamp_and_ledger_lookup_match(tmp_path):
+    """A creation stamp resolves by ledger entry and rejects mismatched stamps."""
+    from bench_harness.common import ledger
+    from bench_harness.graphrag.variants import canonical_hash_full, creation_stamp
+
     runtime = fake_runtime()
     profile = good_profile()
     _, variant = variants.settings_for(profile, "metrics", runtime=runtime)
@@ -115,12 +118,23 @@ def test_provenance_write_and_variant_for_match(tmp_path):
         profile, index_dir / "metrics", runtime=runtime
     )
     (index_dir / "settings.yaml").write_text(settings_text)
+    stamp = creation_stamp(
+        "build_index",
+        "Novel-X",
+        None,
+        profile,
+        index_settings(profile, str(index_dir / "metrics")),
+        None,
+        variant,
+    )
     variants.write_provenance(
         index_dir,
         profile,
         None,
         variant,
-        variant.rsplit("-", 1)[-1],
+        stamp["settings_sha256"],
+        extract_identity=None,
+        entry_id=stamp["entry_id"],
         extract_variant=None,
     )
     payload = json.loads((index_dir / "provenance.json").read_text())
@@ -128,45 +142,87 @@ def test_provenance_write_and_variant_for_match(tmp_path):
         "profile": "testprof",
         "arm": None,
         "variant": variant,
-        "settings_sha256": variant.rsplit("-", 1)[-1],
+        "settings_sha256": stamp["settings_sha256"],
+        "extract_identity": None,
+        "entry_id": stamp["entry_id"],
         "extract_variant": None,
     }
-    assert variants.variant_for(profile, None, "Novel-X", tmp_path, runtime) == variant
+    ledger.append_entry(
+        tmp_path,
+        {
+            "kind": "build_index",
+            "corpus": "Novel-X",
+            "profile": "testprof",
+            "variant": variant,
+            "settings_sha256": stamp["settings_sha256"],
+            "entry_id": stamp["entry_id"],
+            "path": f"indexes/Novel-X/{variant}",
+            "exit_code": 0,
+        },
+    )
+    resolved = ledger.lookup_entry(tmp_path, stamp["entry_id"])
+    assert resolved["path"] == f"indexes/Novel-X/{variant}"
     changed_profile = good_profile()
     changed_profile["roles"]["reader"]["temperature"] = 0.9
+    changed_sha = canonical_hash_full(index_settings(changed_profile, "metrics"))
     assert (
-        variants.variant_for(changed_profile, None, "Novel-X", tmp_path, runtime)
+        ledger.entry_for(tmp_path, corpus="Novel-X", settings_sha256=changed_sha)
         is None
     )
 
 
-def test_variant_for_legacy_dir_without_provenance(tmp_path):
-    """A legacy directory resolves via its saved settings hash."""
+def test_legacy_dir_resolves_only_after_backfill(tmp_path):
+    """A legacy directory without records resolves after backfill, not before."""
+    from bench_harness.common import ledger
+    from bench_harness.graphrag.variants import canonical_hash_full
+
     runtime = fake_runtime()
     profile = good_profile()
     settings_text, variant = variants.settings_for(profile, "metrics", runtime=runtime)
     index_dir = tmp_path / "indexes/Novel-X" / variant
     index_dir.mkdir(parents=True)
     (index_dir / "settings.yaml").write_text(settings_text)
+    (index_dir / "output").mkdir()
+    (index_dir / "output/community_reports.parquet").write_bytes(b"")
     assert not (index_dir / "provenance.json").exists()
-    assert variants.variant_for(profile, None, "Novel-X", tmp_path, runtime) == variant
+    assert ledger.entry_for(tmp_path, corpus="Novel-X") is None
+    module = load_deploy_script("backfill_records")
+    counts = module.backfill(tmp_path)
+    assert counts["written"] == 1
+    saved = yaml.safe_load(settings_text)
+    entry_id = variants.entry_id_for(
+        "build_index",
+        "Novel-X",
+        None,
+        "testprof",
+        canonical_hash_full(saved),
+        None,
+        variant,
+    )
+    resolved = ledger.lookup_entry(tmp_path, entry_id)
+    assert resolved["path"] == f"indexes/Novel-X/{variant}"
 
 
-def test_variant_for_legacy_dir_with_absolute_metrics(tmp_path):
-    """A legacy directory resolves when saved with an absolute metrics path."""
+def test_legacy_dir_with_absolute_metrics_resolves_after_backfill(tmp_path):
+    """A legacy directory saved with an absolute metrics path backfills by canonical hash."""
+    from bench_harness.common import ledger
+
     runtime = fake_runtime(work=str(tmp_path / "mywork"))
     profile = good_profile()
     _, variant = variants.settings_for(profile, "metrics", runtime=runtime)
-    index_dir = tmp_path / "mywork/indexes/Novel-X" / variant
+    work = tmp_path / "mywork"
+    index_dir = work / "indexes/Novel-X" / variant
     index_dir.mkdir(parents=True)
     settings_text, _ = variants.settings_for(
         profile, index_dir / "metrics", runtime=runtime
     )
     (index_dir / "settings.yaml").write_text(settings_text)
-    resolved = variants.variant_for(
-        profile, None, "Novel-X", tmp_path / "mywork", runtime
-    )
-    assert resolved == variant
+    (index_dir / "output").mkdir()
+    (index_dir / "output/community_reports.parquet").write_bytes(b"")
+    module = load_deploy_script("backfill_records")
+    module.backfill(work)
+    resolved = ledger.entry_for(work, corpus="Novel-X", kind="build_index")
+    assert resolved["path"] == f"indexes/Novel-X/{variant}"
 
 
 def write_queue_job(work, state, job):
@@ -254,15 +310,23 @@ def test_migrate_queue_kinds(tmp_path):
     )
 
 
-def test_backfill_provenance_legacy_arm_manifest(tmp_path):
-    """Legacy arm manifests backfill provenance with arm and extract variant."""
-    module = load_deploy_script("backfill_provenance")
+def test_backfill_records_legacy_arm_and_orphan(tmp_path):
+    """Legacy arm manifests backfill records; orphans import with a warning."""
+    from bench_harness.graphrag.variants import canonical_hash_full
+
+    module = load_deploy_script("backfill_records")
     runtime = fake_runtime(work=str(tmp_path))
     variant = "leiden-deadbeef"
     variant_dir = tmp_path / "indexes/Novel-X" / variant
     variant_dir.mkdir(parents=True)
     saved = base_settings(runtime)
+    saved["graph_input_storage"] = {
+        "type": "file",
+        "base_dir": "/x/indexes/Novel-X/extract-frozen-12345678/output",
+    }
     (variant_dir / "settings.yaml").write_text(yaml.safe_dump(saved, sort_keys=False))
+    (variant_dir / "output").mkdir()
+    (variant_dir / "output/community_reports.parquet").write_bytes(b"")
     manifests = tmp_path / "manifests"
     manifests.mkdir()
     (manifests / f"arm-Novel-X-{variant}.json").write_text(
@@ -280,14 +344,20 @@ def test_backfill_provenance_legacy_arm_manifest(tmp_path):
     orphan_dir = tmp_path / "indexes/Novel-Y/orphan-variant"
     orphan_dir.mkdir(parents=True)
     (orphan_dir / "settings.yaml").write_text(yaml.safe_dump(saved, sort_keys=False))
-    written, skipped = module.backfill(tmp_path, runtime=runtime)
-    assert (written, skipped) == (1, 1)
+    counts = module.backfill(tmp_path)
+    assert counts["written"] == 2
+    assert counts["orphan"] == 2
+    assert counts["skipped"] == 0
     payload = json.loads((variant_dir / "provenance.json").read_text())
     assert payload["profile"] == "testprof"
     assert payload["arm"] == "leiden"
     assert payload["variant"] == variant
     assert payload["extract_variant"] == "extract-frozen-12345678"
-    assert payload["settings_sha256"] == variants.canonical_hash(saved)
-    assert not (orphan_dir / "provenance.json").exists()
-    written_again, skipped_again = module.backfill(tmp_path, runtime=runtime)
-    assert (written_again, skipped_again) == (0, 1)
+    assert payload["settings_sha256"] == canonical_hash_full(
+        saved, extract_identity="extract-frozen-12345678"
+    )
+    assert payload["entry_id"]
+    assert (orphan_dir / "provenance.json").exists()
+    again = module.backfill(tmp_path)
+    assert again["written"] == 0
+    assert again["existing"] == 2

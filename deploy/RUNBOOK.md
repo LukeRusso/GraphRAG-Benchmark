@@ -1,9 +1,16 @@
 # Runbook — Bench harness operations
 
 Daily operations for the GraphRAG-Bench harness on desktop, Researcher VM, and
-(simulated in part) Spartan. All commands go through `deploy/bench.sh` unless
-noted. Runtime values (paths, bind host, interpreters) come from the runtime
-YAML selected by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
+Spartan. All commands go through `deploy/bench.sh` unless noted. Runtime
+values (paths, bind host, interpreters) come from the runtime YAML selected
+by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
+
+Identity is stamped at creation (`provenance.json` + `stage_completed`
+records under `work/records/`); execution resolves predecessors by ledger
+entry lookup over those records only. `work/ledger.jsonl` is a disposable
+materialised view of the records. Nothing recomputes variant identity at
+resolve time; the sole derivation site for legacy dirs is
+`deploy/backfill_records.py`.
 
 ## First setup on a new machine
 
@@ -12,8 +19,11 @@ YAML selected by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
    binaries under `bench_work` (see `README.md` prerequisites).
 2. Copy `deploy/runtime.yaml.example` to `runtime.yaml`, adjust paths/bind host
    for this machine, `export BENCH_RUNTIME=$PWD/deploy/runtime.yaml`.
-3. `deploy/bench.sh setup` — creates the work tree and prepares corpus inputs
-   from `{bench_root}/Datasets`.
+3. `deploy/bench.sh setup` — creates the work tree, prepares corpus inputs
+   from `{bench_root}/Datasets`, and initialises a git repo in `work/`
+   (`.gitignore` tracks `records/` and `manifests/` only; `ledger.jsonl`,
+   `queue/`, `indexes/`, `results/`, `scores/`, `logs/`, `inputs/` are
+   ignored).
 4. `deploy/bench.sh preflight` — must exit 0 (warnings allowed). Fix every
    FAIL before continuing.
 5. Desktop/VM only: `deploy/bench.sh install-units` (watchdog timer).
@@ -30,9 +40,8 @@ YAML selected by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
   build_communities 50, query 40, score 30.
 - Monitor: `bench.sh status`, `work/logs/worker.log`, `work/logs/watchdog.log`
   (30-min `ok` cadence), vLLM `/metrics` (`num_requests_running/waiting`).
-- Arm (Leiden) variants: `leiden-20cf77d9` on frozen
-  `extract-qwen35llama-7b598878` graphs. VD-STAR arms are a separate
-  `--arm vdstar` enqueue once its profile/smoke exist.
+- Arm variants are minted at arm creation from the extract entry's
+  `extract_identity` stamp and recorded in `provenance.json` + records.
 
 ## Pause / stop / resume
 
@@ -56,6 +65,11 @@ YAML selected by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
 5. `work/logs/watchdog.log` + `work/logs/vllm34.log` / `llama35.log` — server health.
 6. Repairs: `bench.sh queue retry <id>` (failed/done → pending, attempts reset);
    incomplete results are deleted by the run guard automatically on retry.
+7. Missing-entry loud failures name the entry id and the stage that needed
+   it; check `deploy/bench.sh ledger list` and `work/records/` for the
+   predecessor job's `stage_completed` record (`records_for_job` in a
+   one-off python shell). Do not rename dirs to fix these — re-run or
+   backfill (below).
 
 ## Researcher VM notes
 
@@ -68,56 +82,107 @@ YAML selected by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
   beyond the VM's own firewall rules).
 - Storage must be a persistent volume — the work dir holds indexes + caches.
 
-## Spartan notes
-
-- Prepare everything on a login node: sync code + `Datasets/` + models to the
-  GPFS project dir (`/data/gpfs/projects/<id>`), build venvs there, write the
-  runtime YAML with GPFS paths and `bind_host: 127.0.0.1`.
-- Run `bench.sh setup` + `preflight` on the login node (GPU checks will warn;
-  that is expected off compute nodes).
-- Execution on compute nodes is **phase 2**: server-launcher abstraction,
-  multi-worker-safe queue, batch mode + `sbatch` templates. Until then,
-  Spartan is a data-preparation and transfer target, not an executor.
-- Transferring desktop indices: rsync `work/` to GPFS (whole tree is ~3 GB),
-  then re-generate each index `settings.yaml` under the Spartan runtime (absolute
-  model/metrics paths are baked in). Stop the desktop worker before copying
-  the queue, or copy results only and score on Spartan.
-
 ## Cross-host sync and job reallocation
 
-Indexes built on one host (desktop, VM, or Spartan) resolve on another
-without renaming variant directories: variant matching recomputes a
-pattern hash from each saved `settings.yaml`, normalising URL hosts,
-`bench-work`/`GraphRAG-Benchmark` path prefixes, realised metrics paths,
-and extract output paths (via a resolved extract identity) by shape.
+Entry ids in jobs and records are host-independent. Rsync is the transport;
+records merge by union (content-addressed filenames, conflict-free), and
+`ledger.jsonl` is regenerated from the merged records. `records/` and
+`manifests/` are the git-tracked set inside `work/` (see `setup.sh`);
+queue dirs and the ledger view are not tracked — records mirror them.
+
+Procedure (desktop ↔ VM ↔ Spartan):
 
 1. Stop the source worker first (see Pause / stop / resume). Never copy a
    live queue tree or reallocate jobs while the source worker may claim,
-   heartbeat, or rewrite them.
-2. Rsync the completed artifacts: `work/indexes/`, `work/results/`,
-   `work/scores/`, `work/manifests/`, and `work/ledger.jsonl`. Inputs and
-   corpus manifests must already exist (or be synced) on the target.
-3. Move pending queue jobs only, and only with the source worker stopped:
-   copy `work/queue/pending/` (not `running/`, which the target worker
-   recovers on startup only from its own tree) to the target work tree.
-   Do not copy `done/`, `failed/`, or `cancelled/` job files unless
-   reconciling history; the ledger is the cross-host completion record.
-4. Merge ledgers on the target: `deploy/bench.sh ledger merge <path>` with
-   the source `ledger.jsonl`. Entries dedupe on
-   `(kind, corpus, variant, settings_sha256, extract_identity, profile)`,
-   keeping the earliest timestamp. `deploy/bench.sh ledger list` prints
-   the merged ledger.
-5. First resolve auto-localises: the first query (and build_communities
-   arm entry) against a synced index rewrites its saved `settings.yaml`
+   heartbeat, or rewrite them. Single-host-at-a-time per job.
+2. Rsync the whole work tree (or at minimum `records/`, `manifests/`,
+   completed `indexes/`, `results/`, `scores/`, and pending queue jobs).
+   Inputs and corpus manifests must already exist (or be synced) on the
+   target. Pending jobs only: do not copy `running/` (the target worker
+   recovers its own tree's running jobs); copy `done/`/`failed/` only when
+   reconciling history.
+3. On the target, merge and materialise:
+   `deploy/bench.sh ledger merge <source records dir or ledger.jsonl>`
+   (a records dir and a ledger file are both accepted; ledger lines are
+   ingested as synthesised `stage_completed` records), then
+   `deploy/bench.sh ledger list` to confirm entries resolve.
+4. Legacy dirs with no records: run
+   `PYTHONPATH=. python deploy/backfill_records.py --work <work>`
+   once on the source before syncing (precedence: recomputed pattern
+   hash of saved settings > manifest > provenance > existing ledger
+   lines; conflicts print loudly; re-runs are idempotent; dirs lacking
+   records are reported as orphans and imported).
+5. First execution on the target auto-localises: the first arm/query
+   against a synced index rewrites its saved `settings.yaml`
    loopback/private/tailnet URL hosts to the local `bind_host` and
    `bench-work`/`GraphRAG-Benchmark` prefixes to the local runtime paths,
    printing one `localised settings …` line per changed file. External
-   URL hosts are left untouched. Worker score jobs likewise rewrite a
-   local judge `base_url` host to the local bind host at execution.
+   URL hosts are untouched. Score jobs likewise rewrite a local judge
+   `base_url` host at execution.
 6. Verify on the target before signalling readiness:
    `deploy/bench.sh preflight` (exit 0), then
    `deploy/bench.sh queue list --blocked` (reallocated pending jobs whose
    dependencies are not present on the target stay blocked rather than
-   running), and a dry status/query pass for the synced corpus. A query
-   job enqueued with `--only <corpus>` now fails loudly instead of
-   silently passing when that corpus has no resolvable index.
+   running), and a dry status pass for the synced corpus. A job whose
+   predecessor entry or directory is missing fails loudly at execution
+   start instead of silently passing.
+
+## Spartan
+
+- Prepare everything on a login node: sync code + `Datasets/` + models to
+  the GPFS project dir (`/data/gpfs/projects/<id>`), build venvs there,
+  write the runtime YAML with GPFS paths and `bind_host: 127.0.0.1`, then
+  run `deploy/bench.sh setup` + `preflight` on the login node (GPU checks
+  warn there; that is expected off compute nodes). Setup also git-inits
+  `work/` — history lives in `.git` on shared storage throughout.
+- Pre-stage from login: models, venvs, and any pip installs must happen
+  on the login node (compute nodes have no internet). Server/launcher
+  binaries for local profiles must already be present under `bench_work`.
+- Submit the worker as a batch job running `deploy/sbatch_worker.sh`
+  (it exports `BENCH_NO_GIT=1`, takes a single-allocation lockfile,
+  computes remaining walltime as `SLURM_JOB_END_TIME − now − 300` with a
+  fallback-seconds argument when that variable is absent, loops
+  `worker --once --time-budget-s <remaining>` until exit 3, and on TERM
+  kills the running child's process group). Budget split: the wrapper
+  owns the clock (`remaining`); the worker owns timeout policy (claims
+  only if remaining ≥ kind timeout, exit 3 otherwise). Optional
+  `--server-profile <name>` starts that profile's server once before the
+  loop in a detached holder (pid in `work/logs/server.pid`, killed with
+  the allocation); without it each `--once` invocation health-checks and
+  respawns as needed — correct, slower. Example submission:
+
+  ```bash
+  sbatch --job-name=bench-worker --time=04:00:00 \
+    --export=ALL,BENCH_RUNTIME=$PWD/deploy/runtime.yaml \
+    deploy/sbatch_worker.sh
+  ```
+
+  Worker `--once` exits 0 = processed one job, 1 = job failed (loop
+  continues), 3 = no ready job or remaining budget below the kind
+  timeout (wrapper stops). Compute jobs **never commit** (git is not
+  concurrency-safe); fsync'd record files in `records/` are the durable
+  state an Slurm walltime kill leaves behind, and the next worker
+  recovers scoped (own-actor or unrecorded) claims.
+- Login-node commit ritual: from a login shell, periodically
+  `cd "$WORK" && git add records manifests .gitignore && git commit`
+  (single allocation at a time; resolve any `ledger.jsonl` divergence by
+  regenerating the view from merged records, never by editing it).
+- Enqueueing/scoring from login against the shared work tree is fine;
+  only one allocation's worker may claim at a time (wrapper lockfile).
+
+## Assumption register (verify on first Spartan run)
+
+Each assumption lists a first-run verification probe; record the outcome
+here with the date when checked.
+
+| assumption | probe |
+|---|---|
+| `SLURM_JOB_END_TIME` is set in the batch environment | `sbatch` a one-line job running `echo $SLURM_JOB_END_TIME` |
+| Login nodes have internet for pip/models; compute nodes do not | `curl -I https://pypi.org` on login vs compute (expect fail on compute) |
+| Shared-FS rename + fsync semantics make `records/` writes atomic/durable | write a record via `bench_harness.common.records.append_record` on a compute job, then read it back from login |
+| `git` and `rsync` are available with a usable identity on login | `git config user.name && rsync --version` on login |
+| Only local profiles (loopback/private bind hosts, local model binaries) run on compute; API profiles need internet | preflight with the compute profile on a compute node; confirm no `${..._env}`/external base URLs are required |
+
+Unverified on real Spartan as of 2026-12-22: the probes above, Slurm
+signal delivery to the wrapper's process group, and GPFS rename/fsync
+behaviour under the lockfile regime.

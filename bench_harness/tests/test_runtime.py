@@ -5,8 +5,12 @@ import yaml
 
 from bench_harness.common import watchdog
 from bench_harness.common.runtime import RuntimeConfig, load_runtime, substitute
+from bench_harness.graphrag.profile_settings import extract_graph_settings
 from bench_harness.graphrag.support import load_profile
-from bench_harness.graphrag.variants import downstream_variant_for
+from bench_harness.graphrag.variants import (
+    downstream_variant,
+    extract_identity_for_settings,
+)
 
 PROFILES = Path("bench_harness/graphrag/profiles")
 
@@ -94,13 +98,14 @@ def test_substitute_recurses_and_keeps_unknown_tokens():
 def test_tokenized_qwen34b_hash_unchanged():
     """Token substitution must not change translated variant hashes."""
     profile = load_profile(PROFILES / "qwen34b.yaml", runtime=make_runtime())
-    variant = downstream_variant_for(
-        profile,
-        "leiden",
-        "extract-qwen35llama-7b598878",
-        runtime=make_runtime(),
+    extract_profile = load_profile(
+        PROFILES / "qwen35llama.yaml", runtime=make_runtime()
     )
-    assert variant == "leiden-f6c55773"
+    token = extract_identity_for_settings(
+        extract_graph_settings(extract_profile, "metrics")
+    )
+    variant = downstream_variant(profile, "leiden", token)
+    assert variant == "leiden-6f160f06"
 
 
 def test_watchdog_desired_server_substitutes_tokens(monkeypatch):

@@ -408,7 +408,16 @@ def worker_args(work, **overrides):
 def test_worker_once_processed_returns_zero(tmp_path, monkeypatch):
     """--once exits 0 after processing one ready job."""
     monkeypatch.setenv("BENCH_NO_GIT", "1")
-    job_queue.enqueue(tmp_path, job_dict("job-1"))
+    job_queue.enqueue(
+        tmp_path,
+        job_dict(
+            "job-1",
+            params={
+                "index_entry_id": "entry-index-1",
+                "input_entry_id": "entry-index-1",
+            },
+        ),
+    )
     calls = []
 
     def fake_execute(args, job):
@@ -431,7 +440,16 @@ def test_worker_once_processed_returns_zero(tmp_path, monkeypatch):
 def test_worker_once_failed_returns_one(tmp_path, monkeypatch):
     """--once exits 1 when the processed job fails."""
     monkeypatch.setenv("BENCH_NO_GIT", "1")
-    job_queue.enqueue(tmp_path, job_dict("job-1"))
+    job_queue.enqueue(
+        tmp_path,
+        job_dict(
+            "job-1",
+            params={
+                "index_entry_id": "entry-index-1",
+                "input_entry_id": "entry-index-1",
+            },
+        ),
+    )
     monkeypatch.setattr(worker, "execute_job", lambda args, job: 7)
     assert worker.cmd_worker(worker_args(tmp_path)) == 1
     job = json.loads(
@@ -472,7 +490,17 @@ def test_worker_time_budget_guard_blocks_claim(tmp_path, monkeypatch):
 def test_worker_time_budget_equal_to_timeout_claims(tmp_path, monkeypatch):
     """A budget equal to the kind timeout still claims the job."""
     monkeypatch.setenv("BENCH_NO_GIT", "1")
-    job_queue.enqueue(tmp_path, job_dict("job-1", kind="query"))
+    job_queue.enqueue(
+        tmp_path,
+        job_dict(
+            "job-1",
+            kind="query",
+            params={
+                "index_entry_id": "entry-index-1",
+                "input_entry_id": "entry-index-1",
+            },
+        ),
+    )
     monkeypatch.setattr(worker, "execute_job", lambda args, job: 0)
     args = worker_args(tmp_path, time_budget_s=43200)
     assert worker.cmd_worker(args) == 0

@@ -3,7 +3,6 @@
 import json
 from pathlib import Path
 
-from bench_harness.common import ledger
 from bench_harness.graphrag.profile_settings import (
     extract_graph_settings,
     index_settings,
@@ -442,17 +441,9 @@ def _extract_predecessor(args, corpus):
     entry_id = getattr(args, "input_entry_id", None) or getattr(
         args, "extract_entry_id", None
     )
-    if entry_id:
-        record, extract_root = resolve_entry(
-            args.work, entry_id, what=f"{corpus} extract"
-        )
-        return record, extract_root / "output"
-    record = ledger.entry_for(args.work, corpus=corpus, kind="extract_graph")
-    if record is None or not record.get("path"):
+    if not entry_id:
         return None, None
-    extract_root = Path(args.work) / record["path"]
-    if not extract_root.is_dir():
-        return None, None
+    record, extract_root = resolve_entry(args.work, entry_id, what=f"{corpus} extract")
     return record, extract_root / "output"
 
 

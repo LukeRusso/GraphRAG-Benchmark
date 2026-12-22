@@ -147,22 +147,9 @@ def index_record_for(args, corpus, profile, arm):
     entry_id = getattr(args, "index_entry_id", None) or getattr(
         args, "input_entry_id", None
     )
-    if entry_id:
-        return resolve_entry(args.work, entry_id, what=f"{corpus} index")
-    kind = "build_communities" if arm else "build_index"
-    record = ledger.entry_for(
-        args.work,
-        corpus=corpus,
-        kind=kind,
-        arm=arm,
-        profile=None,
-    )
-    if record is None or not record.get("path"):
+    if not entry_id:
         return None, None
-    index_dir = Path(args.work) / record["path"]
-    if not index_dir.is_dir():
-        return None, None
-    return record, index_dir
+    return resolve_entry(args.work, entry_id, what=f"{corpus} index")
 
 
 def expected_questions(bench_root, corpus):

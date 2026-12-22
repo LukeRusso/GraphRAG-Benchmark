@@ -1,15 +1,16 @@
-"""Tests for legacy predecessor resolution in worker and backfill."""
+"""Tests for predecessor resolution in worker and backfill."""
 
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from bench_harness.common import ledger, records
 from bench_harness.common import queue as job_queue
-from bench_harness.graphrag import enqueue, variants, worker
+from bench_harness.graphrag import enqueue, stages, variants, worker
 from bench_harness.graphrag.profile_settings import post_extract_settings
 
 
@@ -76,28 +77,16 @@ def finish_job(work, job):
     return job_queue.finish(work, claimed, "done", {"exit": 0, "elapsed_s": 1})
 
 
-def test_worker_fallback_resolves_latest_and_claim_stamps(tmp_path, capsys):
-    """Legacy dir record with null job_id resolves via ledger fallback at claim."""
-    seed_dir_record(tmp_path)
+def test_dep_record_latest_wins_and_claim_stamps(tmp_path):
+    """Latest dep completion record wins at claim and stamps the arm job."""
+    seed_dir_record(tmp_path, job_id="dep-extract", entry_id="entry-extract-old")
     seed_dir_record(
         tmp_path,
+        job_id="dep-extract",
         ts="2026-01-02T00:00:00+00:00",
         entry_id="entry-extract-new",
         variant="extract-y",
         path="indexes/Novel-X/extract-y",
-    )
-    finish_job(
-        tmp_path,
-        {
-            "id": "dep-extract",
-            "kind": "extract_graph",
-            "corpus": "Novel-X",
-            "profile": "testprof",
-            "depends_on": [],
-            "attempts": 0,
-            "max_attempts": 3,
-            "params": {},
-        },
     )
     arm_job = {
         "id": "arm-1",
@@ -113,10 +102,6 @@ def test_worker_fallback_resolves_latest_and_claim_stamps(tmp_path, capsys):
         "extract_entry_id": "entry-extract-new",
         "input_entry_id": "entry-extract-new",
     }
-    out = capsys.readouterr().out
-    assert "fallback:" in out
-    assert "ledger.entry_for" in out
-    assert "entry-extract-new" in out
     claimed = job_queue.claim(
         tmp_path, "arm-1", actor="host-a:1", resolved_params=resolved
     )
@@ -124,8 +109,8 @@ def test_worker_fallback_resolves_latest_and_claim_stamps(tmp_path, capsys):
     assert claimed["params"]["input_entry_id"] == "entry-extract-new"
 
 
-def test_worker_fallback_missing_everywhere_aborts_loudly(tmp_path):
-    """With no dep record and no ledger entry, resolution aborts as before."""
+def test_missing_dep_record_aborts_loudly(tmp_path):
+    """Deps present with no completion record and no stamp abort loudly."""
     arm_job = {
         "id": "arm-1",
         "kind": "build_communities",
@@ -146,12 +131,20 @@ def test_worker_fallback_missing_everywhere_aborts_loudly(tmp_path):
     }
     with pytest.raises(SystemExit, match="missing index completion record"):
         worker.resolve_predecessor_params(tmp_path, query_job)
+    score_job = {
+        "id": "score-1",
+        "kind": "score",
+        "corpus": "Novel-X",
+        "profile": "testprof",
+        "depends_on": ["dep-query"],
+        "params": {"mode": "local"},
+    }
+    with pytest.raises(SystemExit, match="missing query completion record"):
+        worker.resolve_predecessor_params(tmp_path, score_job)
 
 
-def test_worker_fallback_resolves_profile_name_mismatch_and_claim_stamps(
-    tmp_path, capsys
-):
-    """Entry stamped qwen34b resolves for a qwen34b32 query job at claim."""
+def test_dep_record_resolves_profile_mismatch_and_claim_stamps(tmp_path):
+    """Backfilled job_finished entry resolves a qwen34b32 query job at claim."""
     seed_dir_record(
         tmp_path,
         kind="build_communities",
@@ -160,6 +153,21 @@ def test_worker_fallback_resolves_profile_name_mismatch_and_claim_stamps(
         entry_id="entry-index-1",
         variant="leiden-x",
         path="indexes/Novel-X/leiden-x",
+    )
+    records.append_record(
+        tmp_path,
+        {
+            "ts": "2026-01-03T00:00:00+00:00",
+            "action": "job_finished",
+            "job_id": "dep-arm",
+            "kind": "build_communities",
+            "corpus": "Novel-X",
+            "arm": "leiden",
+            "profile": "qwen34b",
+            "entry_id": "entry-index-1",
+            "exit_code": 0,
+            "detail": {"backfilled": True},
+        },
     )
     query_job = {
         "id": "query-1",
@@ -175,9 +183,6 @@ def test_worker_fallback_resolves_profile_name_mismatch_and_claim_stamps(
         "index_entry_id": "entry-index-1",
         "input_entry_id": "entry-index-1",
     }
-    out = capsys.readouterr().out
-    assert "fallback:" in out
-    assert "entry-index-1" in out
     claimed = job_queue.claim(
         tmp_path, "query-1", actor="host-a:1", resolved_params=resolved
     )
@@ -185,8 +190,10 @@ def test_worker_fallback_resolves_profile_name_mismatch_and_claim_stamps(
     assert claimed["params"]["input_entry_id"] == "entry-index-1"
 
 
-def test_worker_fallback_resolves_deps_empty_query_and_claim_stamps(tmp_path, capsys):
-    """Deps-empty cross-host query with null ids resolves via ledger at claim."""
+def test_deps_empty_stamped_query_resolves_and_claim_stamps(tmp_path):
+    """Deps-empty query passes its enqueue-stamped index id through at claim."""
+    index_dir = tmp_path / "indexes/Novel-X/leiden-x"
+    index_dir.mkdir(parents=True)
     seed_dir_record(
         tmp_path,
         kind="build_communities",
@@ -202,49 +209,44 @@ def test_worker_fallback_resolves_deps_empty_query_and_claim_stamps(tmp_path, ca
         "corpus": "Novel-X",
         "profile": "qwen34b32",
         "depends_on": [],
-        "params": {
-            "arm": "leiden",
-            "mode": "local",
-            "index_entry_id": None,
-            "input_entry_id": None,
-        },
+        "params": {"arm": "leiden", "mode": "local"},
     }
+    jobs = [query_job]
+    enqueue.stamp_job_params(tmp_path, jobs)
+    assert jobs[0]["params"]["index_entry_id"] == "entry-index-1"
     job_queue.enqueue(tmp_path, query_job)
     resolved = worker.resolve_predecessor_params(tmp_path, query_job)
     assert resolved == {
         "index_entry_id": "entry-index-1",
         "input_entry_id": "entry-index-1",
     }
-    out = capsys.readouterr().out
-    assert "fallback:" in out
-    assert "ledger.entry_for" in out
-    assert "entry-index-1" in out
     claimed = job_queue.claim(
         tmp_path, "query-1", actor="host-a:1", resolved_params=resolved
     )
     assert claimed["params"]["index_entry_id"] == "entry-index-1"
     assert claimed["params"]["input_entry_id"] == "entry-index-1"
+    args = SimpleNamespace(
+        work=tmp_path, index_entry_id=claimed["params"]["index_entry_id"]
+    )
+    record, found_dir = stages.index_record_for(
+        args, "Novel-X", {"profile": "qwen34b32"}, "leiden"
+    )
+    assert record["entry_id"] == "entry-index-1"
+    assert found_dir == index_dir
 
 
-def test_worker_fallback_resolves_deps_empty_build_communities_and_score(tmp_path):
-    """Deps-empty arm and score jobs with null ids resolve via ledger fallback."""
+def test_deps_empty_unstamped_aborts_loudly(tmp_path):
+    """Deps-empty jobs with null stamps abort instead of returning empty."""
+    seed_dir_record(tmp_path, profile="qwen34b", entry_id="entry-extract-1")
     seed_dir_record(
         tmp_path,
+        kind="build_communities",
+        arm="leiden",
         profile="qwen34b",
-        entry_id="entry-extract-1",
+        entry_id="entry-index-1",
+        variant="leiden-x",
+        path="indexes/Novel-X/leiden-x",
     )
-    arm_job = {
-        "id": "arm-1",
-        "kind": "build_communities",
-        "corpus": "Novel-X",
-        "profile": "qwen34b32",
-        "depends_on": [],
-        "params": {"arm": "leiden", "extract_entry_id": None, "input_entry_id": None},
-    }
-    assert worker.resolve_predecessor_params(tmp_path, arm_job) == {
-        "extract_entry_id": "entry-extract-1",
-        "input_entry_id": "entry-extract-1",
-    }
     seed_dir_record(
         tmp_path,
         kind="query",
@@ -256,135 +258,111 @@ def test_worker_fallback_resolves_deps_empty_build_communities_and_score(tmp_pat
         mode="local",
         detail={"index_entry_id": "entry-index-1"},
     )
-    score_job = {
-        "id": "score-1",
-        "kind": "score",
-        "corpus": "Novel-X",
-        "profile": "qwen34b32",
-        "depends_on": [],
-        "params": {
-            "arm": "leiden",
-            "mode": "local",
-            "query_entry_id": None,
-            "index_entry_id": None,
-            "input_entry_id": None,
-        },
-    }
-    assert worker.resolve_predecessor_params(tmp_path, score_job) == {
-        "index_entry_id": "entry-index-1",
-        "input_entry_id": "entry-index-1",
-        "query_entry_id": "entry-query-1",
-    }
-
-
-def test_worker_fallback_deps_empty_missing_everywhere_returns_empty(tmp_path):
-    """Deps-empty jobs with no ledger entry return empty without aborting."""
-    jobs = [
-        {
-            "id": "arm-1",
-            "kind": "build_communities",
-            "corpus": "Novel-X",
-            "profile": "qwen34b32",
-            "depends_on": [],
-            "params": {"arm": "leiden", "extract_entry_id": None},
-        },
-        {
-            "id": "query-1",
-            "kind": "query",
-            "corpus": "Novel-X",
-            "profile": "qwen34b32",
-            "depends_on": [],
-            "params": {
-                "arm": "leiden",
-                "index_entry_id": None,
-                "input_entry_id": None,
+    cases = [
+        (
+            {
+                "id": "arm-1",
+                "kind": "build_communities",
+                "corpus": "Novel-X",
+                "profile": "qwen34b32",
+                "depends_on": [],
+                "params": {
+                    "arm": "leiden",
+                    "extract_entry_id": None,
+                    "input_entry_id": None,
+                },
             },
-        },
-        {
-            "id": "score-1",
-            "kind": "score",
-            "corpus": "Novel-X",
-            "profile": "qwen34b32",
-            "depends_on": [],
-            "params": {"arm": "leiden", "query_entry_id": None, "index_entry_id": None},
-        },
+            "missing extract completion record",
+        ),
+        (
+            {
+                "id": "query-1",
+                "kind": "query",
+                "corpus": "Novel-X",
+                "profile": "qwen34b32",
+                "depends_on": [],
+                "params": {
+                    "arm": "leiden",
+                    "mode": "local",
+                    "index_entry_id": None,
+                    "input_entry_id": None,
+                },
+            },
+            "missing index completion record",
+        ),
+        (
+            {
+                "id": "score-1",
+                "kind": "score",
+                "corpus": "Novel-X",
+                "profile": "qwen34b32",
+                "depends_on": [],
+                "params": {
+                    "arm": "leiden",
+                    "mode": "local",
+                    "query_entry_id": None,
+                    "index_entry_id": None,
+                    "input_entry_id": None,
+                },
+            },
+            "missing query completion record",
+        ),
     ]
-    for job in jobs:
-        assert worker.resolve_predecessor_params(tmp_path, job) == {}
-    with pytest.raises(SystemExit, match="missing query completion record"):
-        worker.resolve_predecessor_params(
-            tmp_path,
-            {**jobs[2], "id": "score-2", "depends_on": ["dep-query"]},
-        )
+    for job, message in cases:
+        with pytest.raises(SystemExit, match=message):
+            worker.resolve_predecessor_params(tmp_path, job)
 
 
-def test_worker_fallback_latest_successful_wins_deterministically(tmp_path):
-    """Among profile-free matches, max ts then max entry_id wins."""
+def test_index_record_for_without_entry_id_returns_none(tmp_path):
+    """Without a stamped entry id, a matching ledger entry is not used."""
+    index_dir = tmp_path / "indexes/Novel-X/leiden-x"
+    index_dir.mkdir(parents=True)
     seed_dir_record(
         tmp_path,
-        ts="2026-01-01T00:00:00+00:00",
         kind="build_communities",
         arm="leiden",
         profile="qwen34b",
-        entry_id="entry-index-zzz",
-        variant="leiden-z",
-        path="indexes/Novel-X/leiden-z",
-    )
-    seed_dir_record(
-        tmp_path,
-        ts="2026-01-02T00:00:00+00:00",
-        kind="build_communities",
-        arm="leiden",
-        profile="othername",
-        entry_id="entry-index-aaa",
-        variant="leiden-a",
-        path="indexes/Novel-X/leiden-a",
-    )
-    seed_dir_record(
-        tmp_path,
-        ts="2026-01-02T00:00:00+00:00",
-        kind="build_communities",
-        arm="leiden",
-        profile="qwen34b",
-        entry_id="entry-index-bbb",
-        variant="leiden-b",
-        path="indexes/Novel-X/leiden-b",
-    )
-    seed_dir_record(
-        tmp_path,
-        ts="2026-01-03T00:00:00+00:00",
-        kind="build_communities",
-        arm="louvain",
-        profile="qwen34b",
-        entry_id="entry-index-wrong-arm",
-        variant="louvain-x",
-        path="indexes/Novel-X/louvain-x",
-    )
-    seed_dir_record(
-        tmp_path,
-        ts="2026-01-04T00:00:00+00:00",
-        kind="build_communities",
-        corpus="Novel-Y",
-        arm="leiden",
-        profile="qwen34b",
-        entry_id="entry-index-wrong-corpus",
+        entry_id="entry-index-1",
         variant="leiden-x",
-        path="indexes/Novel-Y/leiden-x",
+        path="indexes/Novel-X/leiden-x",
+    )
+    args = SimpleNamespace(work=tmp_path)
+    assert stages.index_record_for(
+        args, "Novel-X", {"profile": "qwen34b32"}, "leiden"
+    ) == (None, None)
+    null_args = SimpleNamespace(work=tmp_path, index_entry_id=None, input_entry_id=None)
+    assert stages.index_record_for(
+        null_args, "Novel-X", {"profile": "qwen34b32"}, "leiden"
+    ) == (None, None)
+
+
+def test_dep_record_resolution_is_deterministic(tmp_path):
+    """The first dep with a completion record wins, in depends_on order."""
+    seed_dir_record(tmp_path, job_id="dep-a", entry_id="entry-index-aaa")
+    seed_dir_record(
+        tmp_path,
+        job_id="dep-b",
+        ts="2026-01-02T00:00:00+00:00",
+        entry_id="entry-index-bbb",
     )
     query_job = {
         "id": "query-1",
         "kind": "query",
         "corpus": "Novel-X",
         "profile": "qwen34b32",
-        "depends_on": ["dep-arm"],
+        "depends_on": ["dep-b", "dep-a"],
         "params": {"arm": "leiden", "mode": "local"},
     }
-    expected = {
+    assert worker.resolve_predecessor_params(tmp_path, query_job) == {
         "index_entry_id": "entry-index-bbb",
         "input_entry_id": "entry-index-bbb",
     }
-    assert worker.resolve_predecessor_params(tmp_path, query_job) == expected
-    assert worker.resolve_predecessor_params(tmp_path, query_job) == expected
+    assert worker.resolve_predecessor_params(
+        tmp_path, {**query_job, "depends_on": ["dep-a", "dep-b"]}
+    ) == {
+        "index_entry_id": "entry-index-aaa",
+        "input_entry_id": "entry-index-aaa",
+    }
 
 
 def test_enqueue_stamp_job_params_ignores_profile_name(tmp_path):

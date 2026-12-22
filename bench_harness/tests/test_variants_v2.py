@@ -591,8 +591,10 @@ def test_run_queries_only_unindexed_fails_loudly(tmp_path, monkeypatch):
     """An --only query whose ledger index dir is unindexed exits nonzero."""
     stub_query_profile(monkeypatch)
     seed_index_record(tmp_path, indexed=False)
+    args = query_args(tmp_path, only="Novel-X")
+    args.index_entry_id = "entry-index-1"
     with pytest.raises(SystemExit) as raised:
-        stages.run_queries(query_args(tmp_path, only="Novel-X"))
+        stages.run_queries(args)
     assert raised.value.code == 1
     assert not (tmp_path / "manifests/query-complete-local.json").exists()
 

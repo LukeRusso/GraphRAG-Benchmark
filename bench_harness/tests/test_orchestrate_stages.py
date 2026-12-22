@@ -42,6 +42,8 @@ def arm_args(tmp_path):
         arm="leiden",
         dry_run=False,
         sync_to=None,
+        extract_entry_id="entry-extract-1",
+        input_entry_id="entry-extract-1",
     )
 
 
@@ -148,6 +150,7 @@ def run_args(tmp_path):
         arm="leiden",
         api_key="test",
         python="python3",
+        index_entry_id="entry-index-1",
     )
 
 

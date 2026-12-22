@@ -463,8 +463,8 @@ def test_query_resolves_index_dir_solely_via_ledger_entry(tmp_path, monkeypatch)
     assert "missing-entry" in str(raised.value.code)
 
 
-def test_index_record_for_fallback_ignores_profile_name(tmp_path):
-    """Orch fallback finds qwen34b entry for qwen34b32 profile dict."""
+def test_index_record_for_without_entry_id_returns_none(tmp_path):
+    """Without a stamped entry id, a matching qwen34b entry is not used."""
     index_dir = tmp_path / "indexes/Novel-X/leiden-x"
     index_dir.mkdir(parents=True)
     seed_record(
@@ -480,14 +480,15 @@ def test_index_record_for_fallback_ignores_profile_name(tmp_path):
     record, found_dir = stages.index_record_for(
         args, "Novel-X", {"profile": "qwen34b32"}, "leiden"
     )
+    assert record is None
+    assert found_dir is None
+    stamped = SimpleNamespace(work=tmp_path, index_entry_id="entry-index-1")
+    record, found_dir = stages.index_record_for(
+        stamped, "Novel-X", {"profile": "qwen34b32"}, "leiden"
+    )
     assert record is not None
     assert record["entry_id"] == "entry-index-1"
     assert found_dir == index_dir
-    missing_record, missing_dir = stages.index_record_for(
-        args, "Novel-Y", {"profile": "qwen34b32"}, "leiden"
-    )
-    assert missing_record is None
-    assert missing_dir is None
 
 
 def load_backfill_module():

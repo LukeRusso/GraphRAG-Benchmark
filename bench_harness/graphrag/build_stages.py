@@ -16,9 +16,69 @@ from bench_harness.graphrag.variants import (
     downstream_variant_for,
     extract_settings_for,
     frozen_extract_variant,
+    localise_settings,
+    resolve_extract_identity,
     settings_for,
+    settings_sha_for,
     write_provenance,
 )
+
+
+def _append_ledger(work, entry):
+    """Append one ledger entry, warning instead of failing the stage."""
+    try:
+        from bench_harness.common.ledger import append_entry
+
+        append_entry(work, entry)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"warning: ledger append failed: {exc}", flush=True)
+
+
+def _record_ledger(
+    work,
+    kind,
+    corpus,
+    arm,
+    profile,
+    variant,
+    index_dir,
+    exit_code,
+    elapsed_s,
+    extract_hint=None,
+):
+    """Append a stage ledger entry with recomputed settings identity."""
+    try:
+        try:
+            identity = (
+                resolve_extract_identity(work, corpus, extract_hint)
+                if extract_hint
+                else ""
+            )
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            identity = ""
+        try:
+            sha = settings_sha_for(index_dir, work=work, corpus=corpus)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            sha = None
+        _append_ledger(
+            work,
+            {
+                "kind": kind,
+                "corpus": corpus,
+                "arm": arm,
+                "profile": profile.get("profile")
+                if isinstance(profile, dict)
+                else profile,
+                "variant": variant,
+                "settings_sha256": sha
+                or (variant.rsplit("-", 1)[-1] if variant else None),
+                "extract_identity": identity or None,
+                "exit_code": exit_code,
+                "elapsed_s": elapsed_s,
+            },
+        )
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        print(f"warning: ledger append failed: {exc}", flush=True)
 
 
 def run_build_index(args):
@@ -115,6 +175,17 @@ def run_build_index(args):
             }
         manifest["counts"] = parquet_counts(index_dir)
         write_json(manifest_path, manifest)
+        _record_ledger(
+            args.work,
+            "build_index",
+            corpus,
+            None,
+            profile,
+            variant,
+            index_dir,
+            returncode,
+            elapsed,
+        )
         print(f"built {corpus} exit={returncode} elapsed={elapsed}s")
         if returncode != 0:
             failed = True
@@ -219,6 +290,21 @@ def execute_stage(
     if gpu_after is not None:
         manifest["gpu_after"] = gpu_after
     write_json(manifest_path, manifest)
+    hint = (extra or {}).get("extract_variant") or (
+        variant if stage == "extract_graph" else None
+    )
+    _record_ledger(
+        args.work,
+        stage,
+        corpus,
+        (extra or {}).get("arm") or getattr(args, "arm", None),
+        profile,
+        variant,
+        index_dir,
+        returncode,
+        elapsed,
+        extract_hint=hint,
+    )
     print(f"{stage} {corpus} exit={returncode} elapsed={elapsed}s")
     if args.sync_to:
         sync_paths(
@@ -303,14 +389,20 @@ def run_build_communities(args):
     failed = False
     for corpus in corpora:
         extract_variant = frozen_extract_variant(args.work, profile, runtime=runtime)
+        extract_identity = resolve_extract_identity(args.work, corpus, extract_variant)
         extract_dir = args.work / "indexes" / corpus / extract_variant / "output"
         variant = downstream_variant_for(
-            profile, args.arm, extract_variant, runtime=runtime
+            profile,
+            args.arm,
+            extract_variant,
+            runtime=runtime,
+            extract_identity=extract_identity,
         )
         index_dir = args.work / "indexes" / corpus / variant
         manifest_path = (
             args.work / "manifests" / f"build_communities-{corpus}-{variant}.json"
         )
+        localise_settings(index_dir, runtime)
         if manifest_path.exists() and is_indexed(index_dir):
             print(f"skip arm {args.arm} {corpus} ({variant})")
             continue
@@ -321,6 +413,7 @@ def run_build_communities(args):
             extract_variant,
             index_dir / "metrics",
             runtime=runtime,
+            extract_identity=extract_identity,
         )
         print(f"arm {args.arm} {corpus} variant={variant} dry_run={args.dry_run}")
         if args.dry_run:

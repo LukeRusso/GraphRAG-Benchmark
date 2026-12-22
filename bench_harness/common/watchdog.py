@@ -195,7 +195,7 @@ def active_profile_path(work):
     else:
         ready = job_queue.ready_jobs(work)
         job = ready[0] if ready else None
-    name = job["profile"] if job else "vllm"
+    name = job["profile"] if job else "qwen34b"
     return Path(bench_root) / "bench_harness/graphrag/profiles" / f"{name}.yaml"
 
 

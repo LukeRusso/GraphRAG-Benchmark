@@ -82,3 +82,42 @@ YAML selected by `$BENCH_RUNTIME` — see `runtime.yaml.example`.
   then re-generate each index `settings.yaml` under the Spartan runtime (absolute
   model/metrics paths are baked in). Stop the desktop worker before copying
   the queue, or copy results only and score on Spartan.
+
+## Cross-host sync and job reallocation
+
+Indexes built on one host (desktop, VM, or Spartan) resolve on another
+without renaming variant directories: variant matching recomputes a
+pattern hash from each saved `settings.yaml`, normalising URL hosts,
+`bench-work`/`GraphRAG-Benchmark` path prefixes, realised metrics paths,
+and extract output paths (via a resolved extract identity) by shape.
+
+1. Stop the source worker first (see Pause / stop / resume). Never copy a
+   live queue tree or reallocate jobs while the source worker may claim,
+   heartbeat, or rewrite them.
+2. Rsync the completed artifacts: `work/indexes/`, `work/results/`,
+   `work/scores/`, `work/manifests/`, and `work/ledger.jsonl`. Inputs and
+   corpus manifests must already exist (or be synced) on the target.
+3. Move pending queue jobs only, and only with the source worker stopped:
+   copy `work/queue/pending/` (not `running/`, which the target worker
+   recovers on startup only from its own tree) to the target work tree.
+   Do not copy `done/`, `failed/`, or `cancelled/` job files unless
+   reconciling history; the ledger is the cross-host completion record.
+4. Merge ledgers on the target: `deploy/bench.sh ledger merge <path>` with
+   the source `ledger.jsonl`. Entries dedupe on
+   `(kind, corpus, variant, settings_sha256, extract_identity, profile)`,
+   keeping the earliest timestamp. `deploy/bench.sh ledger list` prints
+   the merged ledger.
+5. First resolve auto-localises: the first query (and build_communities
+   arm entry) against a synced index rewrites its saved `settings.yaml`
+   loopback/private/tailnet URL hosts to the local `bind_host` and
+   `bench-work`/`GraphRAG-Benchmark` prefixes to the local runtime paths,
+   printing one `localised settings …` line per changed file. External
+   URL hosts are left untouched. Worker score jobs likewise rewrite a
+   local judge `base_url` host to the local bind host at execution.
+6. Verify on the target before signalling readiness:
+   `deploy/bench.sh preflight` (exit 0), then
+   `deploy/bench.sh queue list --blocked` (reallocated pending jobs whose
+   dependencies are not present on the target stay blocked rather than
+   running), and a dry status/query pass for the synced corpus. A query
+   job enqueued with `--only <corpus>` now fails loudly instead of
+   silently passing when that corpus has no resolvable index.

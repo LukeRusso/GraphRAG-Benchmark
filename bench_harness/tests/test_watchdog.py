@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+from pathlib import Path
 
 from bench_harness.common import watchdog
 from bench_harness.common.served_metrics import (
@@ -157,6 +158,16 @@ def test_active_profile_falls_back_to_ready(tmp_path, monkeypatch):
     )
     path = active_profile_path(tmp_path)
     assert str(path).endswith("profiles/qwen35llama.yaml")
+
+
+def test_active_profile_falls_back_to_qwen34b(tmp_path, monkeypatch):
+    """With no jobs at all, the fallback profile is the existing qwen34b."""
+    monkeypatch.setattr(watchdog, "_runtime", fake_runtime)
+    path = active_profile_path(tmp_path)
+    assert str(path).endswith("profiles/qwen34b.yaml")
+    real = Path(watchdog.__file__).resolve().parents[2]
+    assert (real / "bench_harness/graphrag/profiles/qwen34b.yaml").exists()
+    assert not (real / "bench_harness/graphrag/profiles/vllm.yaml").exists()
 
 
 def test_backend_for_serve_metrics_fallback():

@@ -10,6 +10,7 @@ Storage layout under the work directory:
     logs/{build_index,query,score}-<corpus>*.log
 """
 
+from bench_harness.common.ledger import cmd_ledger
 from bench_harness.graphrag.build_stages import (
     run_build_communities,
     run_build_index,
@@ -120,6 +121,11 @@ def build_parser():
     queue_p.add_argument("--drop-dep-prefix", action="append", default=None)
     worker_p = sub.add_parser("worker")
     worker_p.add_argument("--poll-seconds", type=int, default=15)
+    ledger_p = sub.add_parser("ledger")
+    ledger_p.add_argument(
+        "ledger_action", nargs="?", default="list", choices=["list", "merge"]
+    )
+    ledger_p.add_argument("ledger_path", nargs="?", default=None)
     status_p = sub.add_parser("status")
     status_p.add_argument("--judge-label", default="vllm-awq7b")
     status_p.add_argument("--arm", default=None)
@@ -139,6 +145,7 @@ def main(argv=None):
         "enqueue": cmd_enqueue,
         "queue": cmd_queue,
         "worker": cmd_worker,
+        "ledger": cmd_ledger,
     }[args.command]
     handler(args)
 

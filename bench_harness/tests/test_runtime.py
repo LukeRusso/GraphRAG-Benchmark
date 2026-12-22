@@ -100,7 +100,7 @@ def test_tokenized_qwen34b_hash_unchanged():
         "extract-qwen35llama-7b598878",
         runtime=make_runtime(),
     )
-    assert variant == "leiden-a9bfc585"
+    assert variant == "leiden-f6c55773"
 
 
 def test_watchdog_desired_server_substitutes_tokens(monkeypatch):

@@ -90,8 +90,8 @@ def test_canonical_hash_machine_independent():
     )
     settings_first = yaml.safe_load(yaml.safe_dump(base_settings(first)))
     settings_second = yaml.safe_load(yaml.safe_dump(base_settings(second)))
-    assert variants.canonical_hash(settings_first, first) == variants.canonical_hash(
-        settings_second, second
+    assert variants.canonical_hash(settings_first) == variants.canonical_hash(
+        settings_second
     )
 
 
@@ -101,9 +101,7 @@ def test_canonical_hash_differs_with_temperature():
     settings = base_settings(runtime)
     changed = json.loads(json.dumps(settings))
     changed["completion_models"]["reader_model"]["call_args"]["temperature"] = 0.9
-    assert variants.canonical_hash(settings, runtime) != variants.canonical_hash(
-        changed, runtime
-    )
+    assert variants.canonical_hash(settings) != variants.canonical_hash(changed)
 
 
 def test_provenance_write_and_variant_for_match(tmp_path):
@@ -113,7 +111,10 @@ def test_provenance_write_and_variant_for_match(tmp_path):
     _, variant = variants.settings_for(profile, "metrics", runtime=runtime)
     index_dir = tmp_path / "indexes/Novel-X" / variant
     index_dir.mkdir(parents=True)
-    (index_dir / "settings.yaml").write_text("placeholder: true\n")
+    settings_text, _ = variants.settings_for(
+        profile, index_dir / "metrics", runtime=runtime
+    )
+    (index_dir / "settings.yaml").write_text(settings_text)
     variants.write_provenance(
         index_dir,
         profile,
@@ -286,7 +287,7 @@ def test_backfill_provenance_legacy_arm_manifest(tmp_path):
     assert payload["arm"] == "leiden"
     assert payload["variant"] == variant
     assert payload["extract_variant"] == "extract-frozen-12345678"
-    assert payload["settings_sha256"] == variants.canonical_hash(saved, runtime)
+    assert payload["settings_sha256"] == variants.canonical_hash(saved)
     assert not (orphan_dir / "provenance.json").exists()
     written_again, skipped_again = module.backfill(tmp_path, runtime=runtime)
     assert (written_again, skipped_again) == (0, 1)

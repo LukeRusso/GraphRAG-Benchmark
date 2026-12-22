@@ -46,6 +46,8 @@ Usage: bench.sh <command> [args]
       (default bench_harness/graphrag/profiles/qwen35llama.yaml), other kinds use --profile).
   queue list|update|delete [JOB_ID] [--kind K] [--contains S] [--state S] [--all] [--dry-run]
       Queue operations (legacy: queue cancel|retry <job-id>).
+  ledger list|merge [PATH]
+      List the work ledger or merge another host ledger file into it.
   status
       Queue states, watchdog tail, GPU summary.
   smoke [--corpus=Novel-4128] [--timeout-minutes=N]
@@ -147,6 +149,7 @@ case "$CMD" in
   watchdog) exec "$PY" -m bench_harness.common.watchdog ;;
   enqueue) cmd_enqueue "$@" ;;
   queue) orch --profile "$PROFILE" queue "$@" ;;
+  ledger) orch --profile "$PROFILE" ledger "$@" ;;
   status)
     orch --profile "$PROFILE" queue list
     echo "--- watchdog (last 3) ---"

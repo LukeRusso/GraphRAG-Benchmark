@@ -13,7 +13,10 @@ from bench_harness.graphrag.support import (
 from bench_harness.graphrag.variants import (
     downstream_variant_for,
     frozen_extract_variant,
+    localise_settings,
+    resolve_extract_identity,
     settings_for,
+    settings_sha_for,
     variant_for,
 )
 
@@ -37,6 +40,50 @@ def _ensure_server(profile):
             f"warning: server for profile {profile.get('profile')} unhealthy after ensure",
             flush=True,
         )
+
+
+def _append_ledger(work, entry):
+    """Append one ledger entry, warning instead of failing the stage."""
+    try:
+        from bench_harness.common.ledger import append_entry
+
+        append_entry(work, entry)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"warning: ledger append failed: {exc}", flush=True)
+
+
+def _record_ledger(
+    work, kind, corpus, arm, profile, variant, index_dir, exit_code, elapsed_s, runtime
+):
+    """Append a stage ledger entry with recomputed settings identity."""
+    try:
+        identity = ""
+        if arm:
+            hint = frozen_extract_variant(work, profile, runtime=runtime)
+            identity = resolve_extract_identity(work, corpus, hint)
+        try:
+            sha = settings_sha_for(index_dir, work=work, corpus=corpus)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            sha = None
+        _append_ledger(
+            work,
+            {
+                "kind": kind,
+                "corpus": corpus,
+                "arm": arm,
+                "profile": profile.get("profile")
+                if isinstance(profile, dict)
+                else None,
+                "variant": variant,
+                "settings_sha256": sha
+                or (variant.rsplit("-", 1)[-1] if variant else None),
+                "extract_identity": identity or None,
+                "exit_code": exit_code,
+                "elapsed_s": elapsed_s,
+            },
+        )
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        print(f"warning: ledger append failed: {exc}", flush=True)
 
 
 def expected_questions(bench_root, corpus):
@@ -64,6 +111,7 @@ def run_queries(args):
     results_dir.mkdir(parents=True, exist_ok=True)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
+    only = getattr(args, "only", None)
     failed = False
     variant = None
     resolved_variant = None
@@ -71,17 +119,22 @@ def run_queries(args):
         variant = variant_for(profile, arm, corpus, args.work, runtime)
         if variant is None:
             print(f"skip unindexed {corpus} ({variant})")
+            if only and corpus == only:
+                failed = True
             continue
         resolved_variant = variant
         index_dir = args.work / "indexes" / corpus / variant
         if not is_indexed(index_dir):
             print(f"skip unindexed {corpus} ({variant})")
+            if only and corpus == only:
+                failed = True
             continue
         results = results_dir / f"{corpus}.json"
         sidecar = results_dir / f"{corpus}.sidecar.jsonl"
         print(f"run {args.mode} {corpus} dry_run={args.dry_run}")
         if args.dry_run:
             continue
+        localise_settings(index_dir, runtime)
         if sidecar.exists():
             recorded = set()
             for line in sidecar.read_text().splitlines():
@@ -163,6 +216,18 @@ def run_queries(args):
         if gpu_after is not None:
             usage["gpu_after"] = gpu_after
         write_json(args.work / "manifests" / f"usage-{corpus}-{args.mode}.json", usage)
+        _record_ledger(
+            args.work,
+            "query",
+            corpus,
+            arm,
+            profile,
+            variant,
+            index_dir,
+            returncode,
+            usage["elapsed_s"],
+            runtime,
+        )
         print(f"ran {corpus} exit={returncode} elapsed={usage['elapsed_s']}s")
         if returncode != 0:
             failed = True
@@ -188,6 +253,7 @@ def run_score(args):
     """Score every results file for one mode with the accounted wrapper."""
     import os
     import subprocess
+    import time
 
     runtime = _args_runtime(args)
     profile = load_profile(args.profile, runtime)
@@ -242,6 +308,7 @@ def run_score(args):
             str(out_dir / "raw_log.jsonl"),
         ]
         log_path = args.work / "logs" / f"score-{corpus}-{args.mode}.log"
+        started = time.time()
         with log_path.open("w") as log:
             result = subprocess.run(
                 cmd,
@@ -251,7 +318,20 @@ def run_score(args):
                 stderr=subprocess.STDOUT,
                 check=False,
             )
+        elapsed_s = round(time.time() - started)
         print(f"scored {corpus} exit={result.returncode}")
+        _record_ledger(
+            args.work,
+            "score",
+            corpus,
+            arm,
+            profile,
+            variant,
+            args.work / "indexes" / corpus / variant,
+            result.returncode,
+            elapsed_s,
+            runtime,
+        )
         scored = True
         if result.returncode != 0:
             failures.append(corpus)
@@ -271,8 +351,14 @@ def cmd_status(args):
     arm = getattr(args, "arm", None)
     if arm:
         extract_variant = frozen_extract_variant(args.work, profile, runtime=runtime)
+        corpora = corpus_names(args.work)
+        identity = (
+            resolve_extract_identity(args.work, corpora[0], extract_variant)
+            if corpora
+            else None
+        )
         header_variant = downstream_variant_for(
-            profile, arm, extract_variant, runtime=runtime
+            profile, arm, extract_variant, runtime=runtime, extract_identity=identity
         )
     else:
         header_variant = settings_for(profile, "metrics", runtime=runtime)[1]

@@ -8,7 +8,11 @@ from pathlib import Path
 import yaml
 
 from bench_harness.common.runtime import load_runtime
-from bench_harness.graphrag.variants import canonical_hash, write_provenance
+from bench_harness.graphrag.variants import (
+    canonical_hash,
+    resolve_extract_identity,
+    write_provenance,
+)
 
 PREFIXES = (
     "extract_graph-",
@@ -69,7 +73,13 @@ def backfill(work, dry_run=False, runtime=None):
             manifest.get("profile"),
             manifest.get("arm"),
             variant,
-            canonical_hash(saved, runtime),
+            canonical_hash(
+                saved,
+                extract_identity=resolve_extract_identity(
+                    work, corpus, manifest.get("extract_variant")
+                )
+                or None,
+            ),
             extract_variant=manifest.get("extract_variant"),
         )
     return written, skipped

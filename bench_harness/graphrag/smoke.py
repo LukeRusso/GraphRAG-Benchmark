@@ -52,6 +52,19 @@ def verify_arm(work, corpus=None, variant=None, index_dir=None):
     return root is not None and is_indexed(root)
 
 
+def verify_arm_resolved(work, corpus, profile, arm="leiden", runtime=None):
+    """Return True when a resolvable arm index is complete."""
+    from pathlib import Path
+
+    from bench_harness.graphrag.variants import variant_for
+
+    variant = variant_for(profile, arm, corpus, work, runtime)
+    if variant is None:
+        return False
+    index_dir = Path(work) / "indexes" / corpus / variant
+    return verify_arm(work, corpus, index_dir=index_dir)
+
+
 def verify_run(work, corpus=None, bench_root=None, results_path=None, expected=None):
     """Return True when local results cover every expected question."""
     import json
@@ -231,14 +244,16 @@ def main(argv=None):
     runtime = getattr(args, "runtime", None)
     reader_profile = load_profile(args.profile, runtime)
     extract_profile = load_profile(args.extract_profile, runtime)
-    jobs, extract_variant, arm_variant = build_jobs(
+    jobs, extract_variant, _arm_variant = build_jobs(
         args.work, args.corpus, reader_profile, extract_profile, runtime=runtime
     )
     for job in jobs:
         enqueue_missing(args.work, job)
     checks = [
         lambda: verify_extract(args.work, args.corpus, extract_variant),
-        lambda: verify_arm(args.work, args.corpus, arm_variant),
+        lambda: verify_arm_resolved(
+            args.work, args.corpus, reader_profile, runtime=runtime
+        ),
         lambda: verify_run(args.work, args.corpus, bench_root=args.bench_root),
         lambda: verify_score(args.work, args.corpus),
     ]

@@ -26,6 +26,28 @@ def _run_timed(cmd, cwd, log, env, timeout_s):
         return -9
 
 
+def _localise_base_url(url, runtime):
+    """Rebuild a local judge base URL on the runtime bind host."""
+    from urllib.parse import urlparse, urlunparse
+
+    from bench_harness.graphrag.variants import is_local_host
+
+    if not url or not isinstance(url, str):
+        return url
+    parsed = urlparse(url)
+    if not parsed.hostname or not is_local_host(parsed.hostname):
+        return url
+    netloc = str(runtime.bind_host)
+    if parsed.username:
+        auth = parsed.username
+        if parsed.password:
+            auth = f"{auth}:{parsed.password}"
+        netloc = f"{auth}@{netloc}"
+    if parsed.port:
+        netloc = f"{netloc}:{parsed.port}"
+    return urlunparse(parsed._replace(netloc=netloc))
+
+
 def execute_job(args, job):
     """Execute one claimed job as a subprocess of this module."""
 
@@ -83,6 +105,11 @@ def execute_job(args, job):
             cmd += ["--arm", params["arm"]]
         timeout_s = 43200
     else:
+        runtime = getattr(args, "runtime", None) or load_runtime()
+        base_url = _localise_base_url(
+            params.get("base_url", f"http://{runtime.bind_host}:8000/v1"),
+            runtime,
+        )
         cmd = [
             *base,
             "score",
@@ -97,10 +124,7 @@ def execute_job(args, job):
             "--judge-model",
             params.get("judge_model", "Qwen/Qwen2.5-7B-Instruct-AWQ"),
             "--base-url",
-            params.get(
-                "base_url",
-                f"http://{(getattr(args, 'runtime', None) or load_runtime()).bind_host}:8000/v1",
-            ),
+            base_url,
             "--timeout",
             str(params.get("timeout", 300)),
             "--max-concurrent",

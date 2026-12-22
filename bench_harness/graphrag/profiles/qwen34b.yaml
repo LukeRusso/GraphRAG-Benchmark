@@ -1,7 +1,7 @@
 profile: qwen34b
 serve:
   session: vllm34
-  command: "{bench_work}/vllm-venv/bin/vllm serve {bench_work}/models/qwen3-4b-awq --host {bind_host} --port 8000 --max-model-len 16384 --gpu-memory-utilization 0.92 --max-num-seqs 16 --enable-prefix-caching >> {work}/logs/vllm34.log 2>&1"
+  command: "{bench_work}/vllm-venv/bin/vllm serve {bench_work}/models/qwen3-4b-awq --host {bind_host} --port 8000 --max-model-len 16384 --gpu-memory-utilization 0.85 --max-num-seqs 16 --enable-prefix-caching >> {work}/logs/vllm34.log 2>&1"
   health_url: "http://{bind_host}:8000/v1/models"
   metrics: vllm
 llm_concurrent_requests: 16

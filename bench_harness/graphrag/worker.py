@@ -91,14 +91,14 @@ def _latest_completion_record(work, dep_id):
     return finished[-1] if finished else None
 
 
-def _fallback_record(work, corpus, kind, arm, profile):
+def _fallback_record(work, corpus, kind, arm):
     """Return the latest successful ledger record matching predecessor stamps."""
     record = ledger.entry_for(
         work,
         corpus=corpus,
         kind=kind,
         arm=arm,
-        profile=profile,
+        profile=None,
         settings_sha256=None,
         extract_identity=None,
     )
@@ -111,7 +111,6 @@ def _fallback_record(work, corpus, kind, arm, profile):
         and item.get("kind") == kind
         and (corpus is None or item.get("corpus") == corpus)
         and (arm is None or item.get("arm") == arm)
-        and (profile is None or item.get("profile") == profile)
     ]
     if not candidates:
         return record
@@ -139,7 +138,6 @@ def resolve_predecessor_params(work, job):
     deps = job.get("depends_on") or []
     kind = job.get("kind")
     corpus = job.get("corpus")
-    profile = job.get("profile") or params.get("profile")
     arm = params.get("arm") or job.get("arm")
     resolved = {}
     if kind == "build_communities":
@@ -152,7 +150,7 @@ def resolve_predecessor_params(work, job):
                 found = True
                 break
         if not found and not entry_id and deps:
-            record = _fallback_record(work, corpus, "extract_graph", None, profile)
+            record = _fallback_record(work, corpus, "extract_graph", None)
             if record is not None:
                 entry_id = record["entry_id"]
                 _log_fallback(job, deps[0], "extract_graph", entry_id)
@@ -175,7 +173,7 @@ def resolve_predecessor_params(work, job):
                 break
         pred_kind = "build_communities" if arm else "build_index"
         if not found and not entry_id and deps:
-            record = _fallback_record(work, corpus, pred_kind, arm, profile)
+            record = _fallback_record(work, corpus, pred_kind, arm)
             if record is not None:
                 entry_id = record["entry_id"]
                 _log_fallback(job, deps[0], pred_kind, entry_id)
@@ -204,7 +202,7 @@ def resolve_predecessor_params(work, job):
                 found = True
                 break
         if not found and deps:
-            record = _fallback_record(work, corpus, "query", arm, profile)
+            record = _fallback_record(work, corpus, "query", arm)
             if record is not None:
                 query_entry_id = record["entry_id"]
                 detail = (
@@ -217,7 +215,7 @@ def resolve_predecessor_params(work, job):
                 _log_fallback(job, deps[0], "query", query_entry_id)
             if not index_entry_id:
                 pred_kind = "build_communities" if arm else "build_index"
-                record = _fallback_record(work, corpus, pred_kind, arm, profile)
+                record = _fallback_record(work, corpus, pred_kind, arm)
                 if record is not None:
                     index_entry_id = record["entry_id"]
                     _log_fallback(job, deps[0], pred_kind, index_entry_id)

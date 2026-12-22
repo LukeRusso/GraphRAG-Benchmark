@@ -9,7 +9,7 @@ import yaml
 
 from bench_harness.common import ledger, records
 from bench_harness.common import queue as job_queue
-from bench_harness.graphrag import variants, worker
+from bench_harness.graphrag import enqueue, variants, worker
 from bench_harness.graphrag.profile_settings import post_extract_settings
 
 
@@ -146,6 +146,158 @@ def test_worker_fallback_missing_everywhere_aborts_loudly(tmp_path):
     }
     with pytest.raises(SystemExit, match="missing index completion record"):
         worker.resolve_predecessor_params(tmp_path, query_job)
+
+
+def test_worker_fallback_resolves_profile_name_mismatch_and_claim_stamps(
+    tmp_path, capsys
+):
+    """Entry stamped qwen34b resolves for a qwen34b32 query job at claim."""
+    seed_dir_record(
+        tmp_path,
+        kind="build_communities",
+        arm="leiden",
+        profile="qwen34b",
+        entry_id="entry-index-1",
+        variant="leiden-x",
+        path="indexes/Novel-X/leiden-x",
+    )
+    query_job = {
+        "id": "query-1",
+        "kind": "query",
+        "corpus": "Novel-X",
+        "profile": "qwen34b32",
+        "depends_on": ["dep-arm"],
+        "params": {"arm": "leiden", "mode": "local", "index_entry_id": None},
+    }
+    job_queue.enqueue(tmp_path, query_job)
+    resolved = worker.resolve_predecessor_params(tmp_path, query_job)
+    assert resolved == {
+        "index_entry_id": "entry-index-1",
+        "input_entry_id": "entry-index-1",
+    }
+    out = capsys.readouterr().out
+    assert "fallback:" in out
+    assert "entry-index-1" in out
+    claimed = job_queue.claim(
+        tmp_path, "query-1", actor="host-a:1", resolved_params=resolved
+    )
+    assert claimed["params"]["index_entry_id"] == "entry-index-1"
+    assert claimed["params"]["input_entry_id"] == "entry-index-1"
+
+
+def test_worker_fallback_latest_successful_wins_deterministically(tmp_path):
+    """Among profile-free matches, max ts then max entry_id wins."""
+    seed_dir_record(
+        tmp_path,
+        ts="2026-01-01T00:00:00+00:00",
+        kind="build_communities",
+        arm="leiden",
+        profile="qwen34b",
+        entry_id="entry-index-zzz",
+        variant="leiden-z",
+        path="indexes/Novel-X/leiden-z",
+    )
+    seed_dir_record(
+        tmp_path,
+        ts="2026-01-02T00:00:00+00:00",
+        kind="build_communities",
+        arm="leiden",
+        profile="othername",
+        entry_id="entry-index-aaa",
+        variant="leiden-a",
+        path="indexes/Novel-X/leiden-a",
+    )
+    seed_dir_record(
+        tmp_path,
+        ts="2026-01-02T00:00:00+00:00",
+        kind="build_communities",
+        arm="leiden",
+        profile="qwen34b",
+        entry_id="entry-index-bbb",
+        variant="leiden-b",
+        path="indexes/Novel-X/leiden-b",
+    )
+    seed_dir_record(
+        tmp_path,
+        ts="2026-01-03T00:00:00+00:00",
+        kind="build_communities",
+        arm="louvain",
+        profile="qwen34b",
+        entry_id="entry-index-wrong-arm",
+        variant="louvain-x",
+        path="indexes/Novel-X/louvain-x",
+    )
+    seed_dir_record(
+        tmp_path,
+        ts="2026-01-04T00:00:00+00:00",
+        kind="build_communities",
+        corpus="Novel-Y",
+        arm="leiden",
+        profile="qwen34b",
+        entry_id="entry-index-wrong-corpus",
+        variant="leiden-x",
+        path="indexes/Novel-Y/leiden-x",
+    )
+    query_job = {
+        "id": "query-1",
+        "kind": "query",
+        "corpus": "Novel-X",
+        "profile": "qwen34b32",
+        "depends_on": ["dep-arm"],
+        "params": {"arm": "leiden", "mode": "local"},
+    }
+    expected = {
+        "index_entry_id": "entry-index-bbb",
+        "input_entry_id": "entry-index-bbb",
+    }
+    assert worker.resolve_predecessor_params(tmp_path, query_job) == expected
+    assert worker.resolve_predecessor_params(tmp_path, query_job) == expected
+
+
+def test_enqueue_stamp_job_params_ignores_profile_name(tmp_path):
+    """Enqueue stamps qwen34b-stamped predecessors onto qwen34b32 jobs."""
+    seed_dir_record(
+        tmp_path,
+        kind="build_communities",
+        arm="leiden",
+        profile="qwen34b",
+        entry_id="entry-index-1",
+        variant="leiden-x",
+        path="indexes/Novel-X/leiden-x",
+    )
+    seed_dir_record(
+        tmp_path,
+        kind="query",
+        arm="leiden",
+        profile="qwen34b",
+        entry_id="entry-query-1",
+        variant="leiden-x-local",
+        path="results/local/Novel-X.json",
+        mode="local",
+        detail={"index_entry_id": "entry-index-1"},
+    )
+    jobs = [
+        {
+            "id": "query-1",
+            "kind": "query",
+            "corpus": "Novel-X",
+            "profile": "qwen34b32",
+            "params": {"arm": "leiden", "mode": "local"},
+        },
+        {
+            "id": "score-1",
+            "kind": "score",
+            "corpus": "Novel-X",
+            "profile": "qwen34b32",
+            "params": {"arm": "leiden", "mode": "local"},
+        },
+    ]
+    enqueue.stamp_job_params(tmp_path, jobs)
+    assert jobs[0]["params"]["index_entry_id"] == "entry-index-1"
+    assert jobs[0]["params"]["input_entry_id"] == "entry-index-1"
+    assert jobs[1]["params"]["query_entry_id"] == "entry-query-1"
+    assert jobs[1]["params"]["index_entry_id"] == "entry-index-1"
+    assert jobs[1]["params"]["input_entry_id"] == "entry-index-1"
 
 
 def load_backfill_module():

@@ -20,7 +20,7 @@ def _known_entry(work, **wanted):
     return record.get("entry_id") if record else None
 
 
-def _known_query(work, corpus, mode, arm, profile):
+def _known_query(work, corpus, mode, arm):
     """Return (query_entry_id, index_entry_id) from query records, or (None, None)."""
     found = [
         record
@@ -30,7 +30,6 @@ def _known_query(work, corpus, mode, arm, profile):
         and record.get("corpus") == corpus
         and record.get("mode") == mode
         and record.get("arm") == arm
-        and record.get("profile") == profile
         and record.get("exit_code") == 0
         and record.get("entry_id")
     ]
@@ -48,10 +47,9 @@ def stamp_job_params(work, jobs):
         kind = job.get("kind")
         corpus = job.get("corpus")
         arm = params.get("arm") or job.get("arm")
-        profile = job.get("profile")
         if kind in ("extract_graph", "build_index"):
             params["entry_id"] = params.get("entry_id") or _known_entry(
-                work, corpus=corpus, kind=kind, profile=profile
+                work, corpus=corpus, kind=kind
             )
         elif kind == "build_communities":
             extract_entry_id = params.get("extract_entry_id") or _known_entry(
@@ -64,7 +62,6 @@ def stamp_job_params(work, jobs):
                 corpus=corpus,
                 kind=kind,
                 arm=arm,
-                profile=profile,
             )
         elif kind == "query":
             index_kind = "build_communities" if arm else "build_index"
@@ -73,13 +70,12 @@ def stamp_job_params(work, jobs):
                 corpus=corpus,
                 kind=index_kind,
                 arm=arm,
-                profile=profile,
             )
             params["index_entry_id"] = index_entry_id
             params["input_entry_id"] = index_entry_id
         elif kind == "score":
             query_entry_id, index_entry_id = _known_query(
-                work, corpus, params.get("mode"), arm, profile
+                work, corpus, params.get("mode"), arm
             )
             if not index_entry_id:
                 index_kind = "build_communities" if arm else "build_index"
@@ -88,7 +84,6 @@ def stamp_job_params(work, jobs):
                     corpus=corpus,
                     kind=index_kind,
                     arm=arm,
-                    profile=profile,
                 )
             params["query_entry_id"] = params.get("query_entry_id") or query_entry_id
             params["index_entry_id"] = params.get("index_entry_id") or index_entry_id

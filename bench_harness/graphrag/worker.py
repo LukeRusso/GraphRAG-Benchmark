@@ -1,8 +1,9 @@
 """Queue worker for the Bench harness."""
 
 import os
+from pathlib import Path
 
-from bench_harness.common import records
+from bench_harness.common import records, watchdog
 from bench_harness.common.gpu_sampler import start_sampler, stop_sampler
 from bench_harness.common.runtime import load_runtime
 
@@ -152,6 +153,37 @@ def resolve_predecessor_params(work, job):
     return resolved
 
 
+def profile_server_healthy(bench_root, profile_name, cache):
+    """Return True when the profile's serve server answers its health URL."""
+    import yaml
+
+    if not profile_name:
+        return True
+    root = bench_root if bench_root is not None else Path(__file__).resolve().parents[2]
+    path = Path(root) / "bench_harness/graphrag/profiles" / f"{profile_name}.yaml"
+    try:
+        mtime_ns = path.stat().st_mtime_ns
+    except OSError:
+        return True
+    key = str(path)
+    cached = cache.get(key)
+    if cached is not None and cached[0] == mtime_ns:
+        health_url = cached[1]
+    else:
+        with path.open() as handle:
+            profile = yaml.safe_load(handle) or {}
+        serve = profile.get("serve") if isinstance(profile, dict) else None
+        health_url = serve.get("health_url") if isinstance(serve, dict) else None
+        if health_url and "{" in str(health_url):
+            runtime = watchdog._runtime()
+            if runtime is not None:
+                health_url = watchdog.substitute(health_url, runtime)
+        cache[key] = (mtime_ns, health_url)
+    if not health_url:
+        return True
+    return watchdog.healthy(health_url)
+
+
 def execute_job(args, job):
     """Execute one claimed job as a subprocess of this module."""
 
@@ -281,9 +313,14 @@ def cmd_worker(args):
     if recovered:
         print(f"recovered interrupted jobs: {recovered}", flush=True)
     idle_ticks = 0
+    health_cache = {}
+    unhealthy_profile = None
+    unhealthy_ticks = 0
     while True:
         ready = job_queue.ready_jobs(args.work)
         if not ready:
+            unhealthy_profile = None
+            unhealthy_ticks = 0
             if once:
                 return 3
             idle_ticks += 1
@@ -294,6 +331,34 @@ def cmd_worker(args):
         idle_ticks = 0
         if budget is not None and budget < _kind_timeout(ready[0].get("kind")):
             return 3
+        profile_name = ready[0].get("profile")
+        if not profile_server_healthy(
+            getattr(args, "bench_root", None), profile_name, health_cache
+        ):
+            if once:
+                print(
+                    f"server unhealthy for profile {profile_name}; not claiming",
+                    flush=True,
+                )
+                return 3
+            if unhealthy_profile != profile_name:
+                print(
+                    f"server unhealthy for profile {profile_name}; idling",
+                    flush=True,
+                )
+                unhealthy_profile = profile_name
+                unhealthy_ticks = 0
+            else:
+                unhealthy_ticks += 1
+                if unhealthy_ticks % 120 == 0:
+                    print(
+                        f"server unhealthy for profile {profile_name}; idling",
+                        flush=True,
+                    )
+            time.sleep(getattr(args, "poll_seconds", 15))
+            continue
+        unhealthy_profile = None
+        unhealthy_ticks = 0
         job = job_queue.claim(
             args.work,
             ready[0],

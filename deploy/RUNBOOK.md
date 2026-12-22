@@ -81,6 +81,11 @@ resolve time; the sole derivation site for legacy dirs is
 - Set `bind_host` to the VM's private IP; servers bind there (never 0.0.0.0
   beyond the VM's own firewall rules).
 - Storage must be a persistent volume — the work dir holds indexes + caches.
+- Next-window startup checklist: start the Ollama tmux session **before** the
+  worker (`tmux new-session -d -s ollama 'ollama serve'`) and verify
+  `curl -s http://<bind_host>:11434/api/tags` answers before resuming the
+  queue; the worker's health gate idles claim-free until the ready profile's
+  server answers, so a missing Ollama stalls nothing but also runs nothing.
 
 ## Cross-host sync and job reallocation
 
@@ -158,8 +163,8 @@ Procedure (desktop ↔ VM ↔ Spartan):
   ```
 
   Worker `--once` exits 0 = processed one job, 1 = job failed (loop
-  continues), 3 = no ready job or remaining budget below the kind
-  timeout (wrapper stops). Compute jobs **never commit** (git is not
+  continues), 3 = no ready job, unhealthy profile server, or remaining
+  budget below the kind timeout (wrapper stops). Compute jobs **never commit** (git is not
   concurrency-safe); fsync'd record files in `records/` are the durable
   state an Slurm walltime kill leaves behind, and the next worker
   recovers scoped (own-actor or unrecorded) claims.
@@ -169,6 +174,11 @@ Procedure (desktop ↔ VM ↔ Spartan):
   regenerating the view from merged records, never by editing it).
 - Enqueueing/scoring from login against the shared work tree is fine;
   only one allocation's worker may claim at a time (wrapper lockfile).
+- Health gate: before claiming, the worker checks the ready job profile's
+  `serve.health_url` via `watchdog.healthy`; while the server is absent
+  (expired reservation, crash) the worker claims nothing and burns no
+  attempts, idling until it recovers. Under `--once` an unhealthy server
+  exits 3 after one check, so the sbatch wrapper stops cleanly.
 
 ## Assumption register (verify on first Spartan run)
 

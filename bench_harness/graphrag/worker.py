@@ -2,7 +2,7 @@
 
 import os
 
-from bench_harness.common import records
+from bench_harness.common import ledger, records
 from bench_harness.common.gpu_sampler import start_sampler, stop_sampler
 from bench_harness.common.runtime import load_runtime
 
@@ -91,19 +91,71 @@ def _latest_completion_record(work, dep_id):
     return finished[-1] if finished else None
 
 
+def _fallback_record(work, corpus, kind, arm, profile):
+    """Return the latest successful ledger record matching predecessor stamps."""
+    record = ledger.entry_for(
+        work,
+        corpus=corpus,
+        kind=kind,
+        arm=arm,
+        profile=profile,
+        settings_sha256=None,
+        extract_identity=None,
+    )
+    if record is None or not record.get("entry_id"):
+        return None
+    candidates = [
+        item
+        for item in ledger._stage_completed(work)
+        if item.get("entry_id")
+        and item.get("kind") == kind
+        and (corpus is None or item.get("corpus") == corpus)
+        and (arm is None or item.get("arm") == arm)
+        and (profile is None or item.get("profile") == profile)
+    ]
+    if not candidates:
+        return record
+    return max(
+        candidates,
+        key=lambda item: (
+            str(item.get("ts") or ""),
+            str(item.get("entry_id") or ""),
+        ),
+    )
+
+
+def _log_fallback(job, dep, kind, entry_id):
+    """Print one line naming ledger fallback resolution for a predecessor."""
+    print(
+        f"fallback: job {job.get('id')} predecessor {kind} for dep {dep} "
+        f"resolved via ledger.entry_for entry_id={entry_id}",
+        flush=True,
+    )
+
+
 def resolve_predecessor_params(work, job):
-    """Resolve predecessor entry ids for a job from dependency completion records."""
+    """Resolve predecessor entry ids from completion records, else ledger fallback."""
     params = job.get("params") if isinstance(job.get("params"), dict) else {}
     deps = job.get("depends_on") or []
     kind = job.get("kind")
+    corpus = job.get("corpus")
+    profile = job.get("profile") or params.get("profile")
+    arm = params.get("arm") or job.get("arm")
     resolved = {}
     if kind == "build_communities":
         entry_id = params.get("extract_entry_id") or params.get("input_entry_id")
+        found = False
         for dep in deps:
             record = _latest_completion_record(work, dep)
             if record is not None:
                 entry_id = record["entry_id"]
+                found = True
                 break
+        if not found and not entry_id and deps:
+            record = _fallback_record(work, corpus, "extract_graph", None, profile)
+            if record is not None:
+                entry_id = record["entry_id"]
+                _log_fallback(job, deps[0], "extract_graph", entry_id)
         if entry_id:
             resolved["extract_entry_id"] = entry_id
             resolved["input_entry_id"] = entry_id
@@ -114,11 +166,19 @@ def resolve_predecessor_params(work, job):
             )
     elif kind == "query":
         entry_id = params.get("index_entry_id") or params.get("input_entry_id")
+        found = False
         for dep in deps:
             record = _latest_completion_record(work, dep)
             if record is not None:
                 entry_id = record["entry_id"]
+                found = True
                 break
+        pred_kind = "build_communities" if arm else "build_index"
+        if not found and not entry_id and deps:
+            record = _fallback_record(work, corpus, pred_kind, arm, profile)
+            if record is not None:
+                entry_id = record["entry_id"]
+                _log_fallback(job, deps[0], pred_kind, entry_id)
         if entry_id:
             resolved["index_entry_id"] = entry_id
             resolved["input_entry_id"] = entry_id
@@ -130,6 +190,7 @@ def resolve_predecessor_params(work, job):
     elif kind == "score":
         query_entry_id = params.get("query_entry_id")
         index_entry_id = params.get("index_entry_id") or params.get("input_entry_id")
+        found = False
         for dep in deps:
             record = _latest_completion_record(work, dep)
             if record is not None:
@@ -140,7 +201,26 @@ def resolve_predecessor_params(work, job):
                     else {}
                 )
                 index_entry_id = detail.get("index_entry_id") or record["entry_id"]
+                found = True
                 break
+        if not found and deps:
+            record = _fallback_record(work, corpus, "query", arm, profile)
+            if record is not None:
+                query_entry_id = record["entry_id"]
+                detail = (
+                    record.get("detail")
+                    if isinstance(record.get("detail"), dict)
+                    else {}
+                )
+                if detail.get("index_entry_id"):
+                    index_entry_id = detail["index_entry_id"]
+                _log_fallback(job, deps[0], "query", query_entry_id)
+            if not index_entry_id:
+                pred_kind = "build_communities" if arm else "build_index"
+                record = _fallback_record(work, corpus, pred_kind, arm, profile)
+                if record is not None:
+                    index_entry_id = record["entry_id"]
+                    _log_fallback(job, deps[0], pred_kind, index_entry_id)
         if index_entry_id:
             resolved["index_entry_id"] = index_entry_id
             resolved["input_entry_id"] = index_entry_id

@@ -169,7 +169,12 @@ def test_claim_time_predecessor_resolution(tmp_path):
     with pytest.raises(SystemExit):
         worker.resolve_predecessor_params(
             tmp_path,
-            {**score_job, "depends_on": ["dep-missing"], "params": {}},
+            {
+                **score_job,
+                "corpus": "Novel-Z",
+                "depends_on": ["dep-missing"],
+                "params": {},
+            },
         )
 
 

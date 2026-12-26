@@ -9,7 +9,11 @@ from langchain_core.embeddings import Embeddings
 from datasets import Dataset
 from langchain_openai import ChatOpenAI
 from ragas.embeddings import LangchainEmbeddingsWrapper
-from Evaluation.metrics import compute_evidence_recall
+from Evaluation.metrics.evidence_recall_v2 import (
+    aggregate_any,
+    aggregate_corrob,
+    compute_evidence_recall_detailed,
+)
 from Evaluation.metrics.context_relevance_v2 import (
     aggregate_max,
     aggregate_topk,
@@ -32,7 +36,9 @@ async def evaluate_dataset(
         "context_relevancy": [],
         "context_relevancy_top3": [],
         "context_relevancy_max": [],
-        "evidence_recall": []
+        "evidence_recall": [],
+        "evidence_recall_full": [],
+        "evidence_recall_corrob": []
     }
     detailed_results = [] if detailed_output else None
     chunk_records = []
@@ -49,7 +55,7 @@ async def evaluate_dataset(
     
     async def evaluate_with_semaphore(i):
         async with semaphore:
-            sample_metrics, pieces = await evaluate_sample(
+            sample_metrics, pieces, recall_matrix = await evaluate_sample(
                 question=questions[i],
                 contexts=contexts_list[i],
                 evidences=evidences[i],
@@ -62,6 +68,7 @@ async def evaluate_dataset(
                 "context_relevancy": sample_metrics["context_relevancy"],
                 "context_relevancy_top3": sample_metrics["context_relevancy_top3"],
                 "context_relevancy_max": sample_metrics["context_relevancy_max"],
+                "evidence_recall_matrix": recall_matrix,
             }
             return {
                 "id": ids[i],
@@ -101,7 +108,9 @@ async def evaluate_dataset(
         "context_relevancy": np.nanmean(results["context_relevancy"]),
         "context_relevancy_top3": np.nanmean(results["context_relevancy_top3"]),
         "context_relevancy_max": np.nanmean(results["context_relevancy_max"]),
-        "evidence_recall": np.nanmean(results["evidence_recall"])
+        "evidence_recall": np.nanmean(results["evidence_recall"]),
+        "evidence_recall_full": np.nanmean(results["evidence_recall_full"]),
+        "evidence_recall_corrob": np.nanmean(results["evidence_recall_corrob"])
     }
 
     output = {"average_scores": avg_results, "chunks": chunk_records}
@@ -116,12 +125,12 @@ async def evaluate_sample(
     evidences: List[str],
     llm: Any,
     embeddings: Embeddings
-) -> tuple[Dict[str, float], List[List[float]]]:
-    """Evaluate retrieval metrics for a single sample, returning metrics and per-piece chunk scores."""
+) -> tuple[Dict[str, float], List[List[float]], List[List[Any]]]:
+    """Evaluate retrieval metrics for a single sample, returning metrics, per-piece chunk scores, and the recall verdict matrix."""
     relevance_task = compute_context_relevance_detailed(question, contexts, evidences, llm)
-    recall_task = compute_evidence_recall(question, contexts, evidences, llm)
+    recall_task = compute_evidence_recall_detailed(question, contexts, evidences, llm)
 
-    (relevance_score, pieces), recall_score = await asyncio.gather(relevance_task, recall_task)
+    (relevance_score, pieces), (recall_score, recall_matrix) = await asyncio.gather(relevance_task, recall_task)
 
     print(f"Relevance Score: {relevance_score}, Recall Score: {recall_score}")
 
@@ -129,8 +138,10 @@ async def evaluate_sample(
         "context_relevancy": relevance_score,
         "context_relevancy_top3": aggregate_topk(pieces),
         "context_relevancy_max": aggregate_max(pieces),
-        "evidence_recall": recall_score
-    }, pieces
+        "evidence_recall": recall_score,
+        "evidence_recall_full": aggregate_any(recall_matrix),
+        "evidence_recall_corrob": aggregate_corrob(recall_matrix)
+    }, pieces, recall_matrix
 
 async def main(args: argparse.Namespace):
     """Main retrieval evaluation function"""

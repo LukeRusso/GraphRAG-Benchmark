@@ -199,6 +199,7 @@ def test_ensure_waits_for_booting_server(monkeypatch):
     calls = {"kills": 0, "starts": 0}
     answers = iter([False, False, True])
     monkeypatch.setattr(watchdog, "healthy", lambda url: next(answers))
+    monkeypatch.setattr(watchdog, "served_models", lambda url: ["m"])
     monkeypatch.setattr("time.sleep", lambda seconds: None)
     monkeypatch.setattr(
         watchdog,
@@ -232,6 +233,7 @@ def test_ensure_restarts_dead_server(monkeypatch):
     calls = {"kills": 0, "starts": 0}
     clock = [0.0]
     monkeypatch.setattr(watchdog, "healthy", lambda url: clock[0] >= 15)
+    monkeypatch.setattr(watchdog, "served_models", lambda url: ["m"])
     monkeypatch.setattr(watchdog, "log", lambda message: None)
     monkeypatch.setattr("time.time", lambda: clock[0])
     monkeypatch.setattr(
@@ -298,6 +300,7 @@ def test_ensure_direct_spawn_when_tmux_absent(monkeypatch):
     monkeypatch.setattr(watchdog.shutil, "which", lambda name: None)
     monkeypatch.setattr(watchdog.subprocess, "Popen", FakePopen)
     monkeypatch.setattr(watchdog, "healthy", lambda url: clock[0] >= 15)
+    monkeypatch.setattr(watchdog, "served_models", lambda url: ["m"])
     monkeypatch.setattr(watchdog, "log", lambda message: None)
     monkeypatch.setattr(watchdog, "kill_server_processes", lambda: None)
     monkeypatch.setattr(watchdog, "BOOT_GRACE_POLLS", 2)
@@ -324,3 +327,76 @@ def test_ensure_direct_spawn_when_tmux_absent(monkeypatch):
     watchdog._kill_direct_procs()
     assert watchdog._DIRECT_PROCS == {}
     assert instances[1].terminated is True
+
+
+def test_ensure_relaunches_wrong_model_server(monkeypatch):
+    """A healthy server serving another model is killed and relaunched."""
+    calls = {"kills": 0, "starts": 0}
+    served = [["other-model"]]
+    monkeypatch.setattr(watchdog, "healthy", lambda url: True)
+    monkeypatch.setattr(watchdog, "served_models", lambda url: served[0])
+    monkeypatch.setattr(watchdog, "log", lambda message: None)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        watchdog,
+        "kill_server_sessions",
+        lambda: calls.__setitem__("kills", calls["kills"] + 1),
+    )
+    monkeypatch.setattr(
+        watchdog,
+        "kill_server_processes",
+        lambda: calls.__setitem__("kills", calls["kills"] + 1),
+    )
+    monkeypatch.setattr(watchdog, "tmux_has", lambda session: False)
+    monkeypatch.setattr(watchdog.shutil, "which", lambda name: "/usr/bin/tmux")
+
+    def record_start(session, command):
+        calls["starts"] += 1
+        served[0] = ["m"]
+
+    monkeypatch.setattr(watchdog, "tmux_start", record_start)
+    monkeypatch.setattr(watchdog, "BOOT_GRACE_POLLS", 2)
+    profile = {
+        "serve": {
+            "session": "vllm34",
+            "command": "vllm serve m",
+            "health_url": "http://h/v1/models",
+        }
+    }
+    assert ensure_server_for_profile(profile, wait_s=600) is True
+    assert calls == {"kills": 2, "starts": 1}
+
+
+def test_ensure_skips_relaunch_when_model_matches(monkeypatch):
+    """A healthy server already serving the desired model is left alone."""
+    calls = {"starts": 0}
+    monkeypatch.setattr(watchdog, "healthy", lambda url: True)
+    monkeypatch.setattr(watchdog, "served_models", lambda url: ["m"])
+    monkeypatch.setattr(
+        watchdog,
+        "tmux_start",
+        lambda s, c: calls.__setitem__("starts", calls["starts"] + 1),
+    )
+    profile = {
+        "serve": {
+            "session": "vllm34",
+            "command": "vllm serve m",
+            "health_url": "http://h/v1/models",
+        }
+    }
+    assert ensure_server_for_profile(profile) is True
+    assert calls["starts"] == 0
+
+
+def test_expected_model_from_serve_commands():
+    """The served model id is read from vllm and llama-server commands."""
+    assert watchdog._expected_model("vllm serve Qwen/X --port 8000") == "Qwen/X"
+    assert (
+        watchdog._expected_model("llama-server --model /m/x.gguf -c 8192")
+        == "/m/x.gguf"
+    )
+    assert (
+        watchdog._expected_model("vllm serve /path/m --served-model-name alias,other")
+        == "alias"
+    )
+    assert watchdog._expected_model("some-binary --flag") is None

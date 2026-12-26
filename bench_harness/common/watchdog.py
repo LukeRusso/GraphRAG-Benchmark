@@ -108,6 +108,57 @@ def healthy(url):
         return False
 
 
+def served_models(url):
+    """Return model ids served at a vLLM models URL, or an empty list."""
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            payload = json.loads(response.read())
+    except (OSError, ValueError):
+        return []
+    return [
+        entry.get("id") for entry in payload.get("data", []) if isinstance(entry, dict)
+    ]
+
+
+def _expected_model(command):
+    """Return the model id a serve command will serve, or None."""
+    tokens = command.split()
+    if "--served-model-name" in tokens:
+        index = tokens.index("--served-model-name")
+        if index + 1 < len(tokens):
+            return tokens[index + 1].split(",")[0]
+    if "serve" in tokens:
+        index = tokens.index("serve")
+        if index + 1 < len(tokens):
+            return tokens[index + 1]
+    if "--model" in tokens:
+        index = tokens.index("--model")
+        if index + 1 < len(tokens):
+            return tokens[index + 1]
+    return None
+
+
+def _server_ready(health_url, command):
+    """Return True when the server is healthy and serving the desired model."""
+    from pathlib import Path
+
+    if not healthy(health_url):
+        return False
+    if not health_url.rstrip("/").endswith("/v1/models"):
+        return True
+    expected = _expected_model(command)
+    if expected is None:
+        return True
+    return any(
+        model_id == expected or Path(model_id).name == Path(expected).name
+        for model_id in served_models(health_url)
+        if model_id
+    )
+
+
 def desired_server(profile):
     """Return (session, command, health_url) for a profile, or None."""
     serve = profile.get("serve")
@@ -194,20 +245,20 @@ def kill_server_processes():
 
 
 def ensure_server_for_profile(profile, wait_s=600):
-    """Ensure the profile's model server is healthy, starting it if needed."""
+    """Ensure the profile's model server is healthy and serving its model."""
     import time
 
     spec = desired_server(profile)
     if spec is None:
         return True
     session, command, health_url = spec
-    if healthy(health_url):
+    if _server_ready(health_url, command):
         return True
     for _ in range(BOOT_GRACE_POLLS):
         time.sleep(5)
-        if healthy(health_url):
+        if _server_ready(health_url, command):
             return True
-    log(f"server for session {session} unhealthy, relaunching")
+    log(f"server for session {session} unhealthy or wrong model, relaunching")
     if shutil.which("tmux") is None:
         _kill_direct_procs()
         kill_server_processes()
@@ -219,7 +270,7 @@ def ensure_server_for_profile(profile, wait_s=600):
             tmux_start(session, command)
     deadline = time.time() + wait_s
     while time.time() < deadline:
-        if healthy(health_url):
+        if _server_ready(health_url, command):
             log(f"server session {session} healthy")
             return True
         time.sleep(5)

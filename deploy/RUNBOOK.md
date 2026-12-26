@@ -145,6 +145,33 @@ view are not tracked — records mirror them.
   then `systemctl --user daemon-reload && systemctl --user enable --now bench-sync-push.timer`
   (laptop: `bench-sync-pull.timer` instead). Requires user linger.
 
+### Tier-2 bulk rsync (timer, laptop)
+
+- Pull (laptop only, hourly user timer `bench-sync-tier2.timer`):
+  `deploy/sync_tier2.sh` rsyncs each host's `indexes/` and `logs/` into
+  `~/bench-data-tier2/{desktop,vm}/` (layout preserved, incremental,
+  `--delete` mirrors each synced subdir). Desktop:
+  `root@100.111.32.94:/home/lru/bench-work/work/`; VM:
+  `rcp:~/masters/bench-work/work/` (ssh alias, home-relative; only
+  while the University VPN is up).
+- Exclusions are by construction: only `indexes/` and `logs/` ever
+  transfer. `queue/`, `records/`, `manifests/`, `results/`, `scores/`
+  are Tier-1 git truth and are never synced here; `inputs/` and
+  `runtime.yaml` stay per-machine. Pull-only: nothing is written to
+  desktop/VM, and no queue, worker, or server on any host is touched.
+- Manual run: `deploy/sync_tier2.sh`; preview without transferring:
+  `deploy/sync_tier2.sh --dry-run` (rsync `--dry-run
+  --itemize-changes` plus stats). `--data-dir DIR` (or
+  `$BENCH_DATA_TIER2`) overrides the destination root.
+- Fail-quiet semantics: an unreachable host logs and the cycle
+  continues with the other host; exit is 1 if any host failed, 0 if
+  all succeeded, so the next timer fire retries the missed host. A
+  source file vanishing mid-transfer (rsync exit 24, e.g. a rotated
+  log) warns but does not fail the host.
+- Install like the Tier-1 laptop units above (render `@BENCH_ROOT@`
+  into `~/.config/systemd/user/`, `daemon-reload`, enable
+  `bench-sync-tier2.timer`). Requires user linger.
+
 Manual job reallocation procedure (unchanged):
 
 Procedure (desktop ↔ VM ↔ Spartan):

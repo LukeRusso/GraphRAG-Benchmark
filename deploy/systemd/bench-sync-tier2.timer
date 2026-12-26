@@ -1,0 +1,12 @@
+[Unit]
+Description=Run GraphRAG-Bench Tier-2 bulk rsync pull hourly
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+RandomizedDelaySec=15min
+AccuracySec=1min
+Unit=bench-sync-tier2.service
+
+[Install]
+WantedBy=timers.target

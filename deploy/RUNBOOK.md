@@ -98,79 +98,12 @@ between hosts (it moves queue state deliberately, at a job boundary).
 git-tracked set inside `work/` (see `setup.sh`); queue dirs and the ledger
 view are not tracked — records mirror them.
 
-### Tier-1 git sync (timers)
-
-- Remotes: per-host bare repos on the laptop,
-  `~/bench-data-remotes/{desktop,vm}.git` (private GitHub repos
-  `bench-work-desktop` / `bench-work-vm` replace them when `gh` auth is
-  available — only the work repo's `data` remote URL changes). Each work
-  repo has a `data` remote; pushes never touch any other remote.
-- Desktop pushes directly over the tailnet to the laptop's user sshd
-  (`bench-tier1-sshd.service`, ListenAddress = laptop tailnet IP, port
-  2222, key-only; the laptop system sshd stays disabled). The VM cannot
-  reach the laptop (University VPN), so its push timer commits locally
-  and fail-quiet retries; harvest VM commits from the laptop (below).
-- Push (desktop/VM, hourly user timer `bench-sync-push.timer`):
-  `deploy/sync_tier1.sh --dry-run` to preview, then without flags.
-  It snapshots `indexes/*/*/settings.yaml` + `provenance.json` into
-  `settings_archive/<corpus>__<variant>.yaml` /
-  `<corpus>__<variant>.provenance.json`, stages **only** `records`,
-  `manifests`, `results`, `scores`, `settings_archive`, `.gitignore`,
-  commits as `tier1 sync <host> <date>` if changed, and pushes `data`.
-  An `index.lock` (racing worker commit) retries once, then skips the
-  cycle; commits always land locally even when the push is unreachable.
-- Pull (laptop, hourly user timer `bench-sync-pull.timer`):
-  `deploy/sync_pull.sh` clones `~/bench-data/{desktop,vm}` on first run
-  and fast-forward-only pulls thereafter.
-- Exclusions are policy, not accidents: live `queue/` state,
-  `runtime.yaml`, per-host executed `indexes/**/settings.yaml`, logs and
-  indexes are **never** Tier-1 truth (settings travel only as the
-  `settings_archive/` snapshots above). Queue snapshots for display are
-  a dashboard concern, labelled with fetched-at.
-- Conflict policy: records are content-addressed (union-safe);
-  results/scores are immutable once written and arm-partitioned by host
-  discipline (per-host repos, so no cross-host same-path writes; a
-  divergent same-path file keeps a host-suffixed backup, never a silent
-  overwrite); a non-fast-forward push fails loud rather than forcing.
-- VM harvest from the laptop (until the VM can push directly):
-  `ssh rcp '<vm bench_root>/deploy/sync_tier1.sh --no-push'`, then
-  `git -C ~/bench-data/vm fetch ssh://lrrus@rcp/<vm work> master`,
-  `git -C ~/bench-data/vm push origin FETCH_HEAD:master`, then
-  `deploy/sync_pull.sh`. All read-only on the VM; safe beside a running
-  job (the mid-write result sidecar is simply picked up next cycle).
-- Timer units render the `@BENCH_ROOT@` / `@WORK@` placeholders
-  (user units run as the invoking user; same path convention as
-  `setup.sh`):
-  `sed -e "s|@USER@|$(id -un)|g" -e "s|@BENCH_ROOT@|$BENCH_ROOT|g" -e "s|@WORK@|$WORK|g" deploy/systemd/bench-sync-push.service > ~/.config/systemd/user/`,
-  then `systemctl --user daemon-reload && systemctl --user enable --now bench-sync-push.timer`
-  (laptop: `bench-sync-pull.timer` instead). Requires user linger.
-
-### Tier-2 bulk rsync (timer, laptop)
-
-- Pull (laptop only, hourly user timer `bench-sync-tier2.timer`):
-  `deploy/sync_tier2.sh` rsyncs each host's `indexes/` and `logs/` into
-  `~/bench-data-tier2/{desktop,vm}/` (layout preserved, incremental,
-  `--delete` mirrors each synced subdir). Desktop:
-  `root@100.111.32.94:/home/lru/bench-work/work/`; VM:
-  `rcp:~/masters/bench-work/work/` (ssh alias, home-relative; only
-  while the University VPN is up).
-- Exclusions are by construction: only `indexes/` and `logs/` ever
-  transfer. `queue/`, `records/`, `manifests/`, `results/`, `scores/`
-  are Tier-1 git truth and are never synced here; `inputs/` and
-  `runtime.yaml` stay per-machine. Pull-only: nothing is written to
-  desktop/VM, and no queue, worker, or server on any host is touched.
-- Manual run: `deploy/sync_tier2.sh`; preview without transferring:
-  `deploy/sync_tier2.sh --dry-run` (rsync `--dry-run
-  --itemize-changes` plus stats). `--data-dir DIR` (or
-  `$BENCH_DATA_TIER2`) overrides the destination root.
-- Fail-quiet semantics: an unreachable host logs and the cycle
-  continues with the other host; exit is 1 if any host failed, 0 if
-  all succeeded, so the next timer fire retries the missed host. A
-  source file vanishing mid-transfer (rsync exit 24, e.g. a rotated
-  log) warns but does not fail the host.
-- Install like the Tier-1 laptop units above (render `@BENCH_ROOT@`
-  into `~/.config/systemd/user/`, `daemon-reload`, enable
-  `bench-sync-tier2.timer`). Requires user linger.
+Tier-1/Tier-2 sync tooling, the aggregator store, and the dashboard
+now live in the separate `masters-graphrag-dashboard` repo
+(`git@github.com:LukeRusso/masters-graphrag-dashboard.git`; Tier-1 data
+itself is in `git@github.com:LukeRusso/masters-graphrag-work-data.git`).
+See that repo's `SYNC.md` for the sync procedures,
+unit install, and exclusion/conflict policy; they are not repeated here.
 
 Manual job reallocation procedure (unchanged):
 

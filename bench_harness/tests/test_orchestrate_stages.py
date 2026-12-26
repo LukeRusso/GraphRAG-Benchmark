@@ -363,6 +363,17 @@ def test_run_queries_differing_counts_preserve_sidecar_only(tmp_path, monkeypatc
     assert seen == "False"
 
 
+def test_run_queries_preserves_equal_partial_sidecar(tmp_path, monkeypatch):
+    """Equal partial counts below the dataset total preserve the sidecar."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    seed_sidecar_rows(tmp_path, [{"id": "0"}, {"id": "1"}])
+    seed_results_rows(tmp_path, ["0", "1"])
+    stages.run_queries(run_args(tmp_path))
+    assert sidecar_seen(tmp_path) == "True"
+    seen = (tmp_path / "results/global/Novel-X.results_seen").read_text()
+    assert seen == "False"
+
+
 def test_run_queries_clears_results_without_sidecar(tmp_path, monkeypatch):
     """Results without a sidecar are cleared before the runner starts."""
     stub_run(monkeypatch, tmp_path, answers=3)

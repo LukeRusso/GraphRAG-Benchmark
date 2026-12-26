@@ -234,12 +234,28 @@ def _result_ids(results):
     return {row["id"] for row in json.loads(results.read_text())}
 
 
-def _sweep_query_outputs(args, corpus, results, sidecar):
+def _expected_question_count(args, corpus):
+    """Return the dataset question count for a corpus, or None."""
+    import json
+
+    try:
+        questions = json.loads(questions_file(args.bench_root, corpus).read_text())
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(questions, list):
+        return len(questions)
+    return None
+
+
+def _sweep_query_outputs(args, corpus, results, sidecar, expected_count=None):
     """Reconcile sidecar and results before a query run."""
     if results.exists() and sidecar.exists():
         rows = _sidecar_rows(sidecar)
         recorded = {row["id"] for row in rows if isinstance(row, dict) and "id" in row}
-        if len(recorded) == len(_result_ids(results)):
+        if (
+            expected_count is not None
+            and len(recorded) == len(_result_ids(results)) == expected_count
+        ):
             print(
                 f"clearing complete sidecar/results for {corpus} for fresh rerun",
                 flush=True,
@@ -307,7 +323,9 @@ def run_queries(args):
         if args.dry_run:
             continue
         localise_settings(index_dir, runtime)
-        _sweep_query_outputs(args, corpus, results, sidecar)
+        _sweep_query_outputs(
+            args, corpus, results, sidecar, _expected_question_count(args, corpus)
+        )
         _ensure_server(profile)
         backend = backend_for(profile)
         before = backend.snapshot()

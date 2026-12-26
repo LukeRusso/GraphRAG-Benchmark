@@ -21,9 +21,9 @@ resolve time; the sole derivation site for legacy dirs is
    for this machine, `export BENCH_RUNTIME=$PWD/deploy/runtime.yaml`.
 3. `deploy/bench.sh setup` — creates the work tree, prepares corpus inputs
    from `{bench_root}/Datasets`, and initialises a git repo in `work/`
-   (`.gitignore` tracks `records/` and `manifests/` only; `ledger.jsonl`,
-   `queue/`, `indexes/`, `results/`, `scores/`, `logs/`, `inputs/` are
-   ignored).
+   (`.gitignore` tracks `records/`, `manifests/`, `results/`, `scores/`
+   and `settings_archive/` for Tier-1 sync; `ledger.jsonl`, `queue/`,
+   `indexes/`, `logs/`, `inputs/` are ignored).
 4. `deploy/bench.sh preflight` — must exit 0 (warnings allowed). Fix every
    FAIL before continuing.
 5. Desktop/VM only: `deploy/bench.sh install-units` (watchdog timer).
@@ -89,11 +89,63 @@ resolve time; the sole derivation site for legacy dirs is
 
 ## Cross-host sync and job reallocation
 
-Entry ids in jobs and records are host-independent. Rsync is the transport;
-records merge by union (content-addressed filenames, conflict-free), and
-`ledger.jsonl` is regenerated from the merged records. `records/` and
-`manifests/` are the git-tracked set inside `work/` (see `setup.sh`);
-queue dirs and the ledger view are not tracked — records mirror them.
+Entry ids in jobs and records are host-independent. Tier-1 git sync is the
+default transport for records/manifests/results/scores/settings snapshots;
+the manual rsync reallocation procedure below is retained for moving jobs
+between hosts (it moves queue state deliberately, at a job boundary).
+`ledger.jsonl` is regenerated from the merged records. `records/`,
+`manifests/`, `results/`, `scores/` and `settings_archive/` are the
+git-tracked set inside `work/` (see `setup.sh`); queue dirs and the ledger
+view are not tracked — records mirror them.
+
+### Tier-1 git sync (timers)
+
+- Remotes: per-host bare repos on the laptop,
+  `~/bench-data-remotes/{desktop,vm}.git` (private GitHub repos
+  `bench-work-desktop` / `bench-work-vm` replace them when `gh` auth is
+  available — only the work repo's `data` remote URL changes). Each work
+  repo has a `data` remote; pushes never touch any other remote.
+- Desktop pushes directly over the tailnet to the laptop's user sshd
+  (`bench-tier1-sshd.service`, ListenAddress = laptop tailnet IP, port
+  2222, key-only; the laptop system sshd stays disabled). The VM cannot
+  reach the laptop (University VPN), so its push timer commits locally
+  and fail-quiet retries; harvest VM commits from the laptop (below).
+- Push (desktop/VM, hourly user timer `bench-sync-push.timer`):
+  `deploy/sync_tier1.sh --dry-run` to preview, then without flags.
+  It snapshots `indexes/*/*/settings.yaml` + `provenance.json` into
+  `settings_archive/<corpus>__<variant>.yaml` /
+  `<corpus>__<variant>.provenance.json`, stages **only** `records`,
+  `manifests`, `results`, `scores`, `settings_archive`, `.gitignore`,
+  commits as `tier1 sync <host> <date>` if changed, and pushes `data`.
+  An `index.lock` (racing worker commit) retries once, then skips the
+  cycle; commits always land locally even when the push is unreachable.
+- Pull (laptop, hourly user timer `bench-sync-pull.timer`):
+  `deploy/sync_pull.sh` clones `~/bench-data/{desktop,vm}` on first run
+  and fast-forward-only pulls thereafter.
+- Exclusions are policy, not accidents: live `queue/` state,
+  `runtime.yaml`, per-host executed `indexes/**/settings.yaml`, logs and
+  indexes are **never** Tier-1 truth (settings travel only as the
+  `settings_archive/` snapshots above). Queue snapshots for display are
+  a dashboard concern, labelled with fetched-at.
+- Conflict policy: records are content-addressed (union-safe);
+  results/scores are immutable once written and arm-partitioned by host
+  discipline (per-host repos, so no cross-host same-path writes; a
+  divergent same-path file keeps a host-suffixed backup, never a silent
+  overwrite); a non-fast-forward push fails loud rather than forcing.
+- VM harvest from the laptop (until the VM can push directly):
+  `ssh rcp '<vm bench_root>/deploy/sync_tier1.sh --no-push'`, then
+  `git -C ~/bench-data/vm fetch ssh://lrrus@rcp/<vm work> master`,
+  `git -C ~/bench-data/vm push origin FETCH_HEAD:master`, then
+  `deploy/sync_pull.sh`. All read-only on the VM; safe beside a running
+  job (the mid-write result sidecar is simply picked up next cycle).
+- Timer units render the `@BENCH_ROOT@` / `@WORK@` placeholders
+  (user units run as the invoking user; same path convention as
+  `setup.sh`):
+  `sed -e "s|@USER@|$(id -un)|g" -e "s|@BENCH_ROOT@|$BENCH_ROOT|g" -e "s|@WORK@|$WORK|g" deploy/systemd/bench-sync-push.service > ~/.config/systemd/user/`,
+  then `systemctl --user daemon-reload && systemctl --user enable --now bench-sync-push.timer`
+  (laptop: `bench-sync-pull.timer` instead). Requires user linger.
+
+Manual job reallocation procedure (unchanged):
 
 Procedure (desktop ↔ VM ↔ Spartan):
 

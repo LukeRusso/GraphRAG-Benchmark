@@ -72,8 +72,6 @@ if [ ! -f "$WORK/.gitignore" ]; then
   else
     cat > "$WORK/.gitignore" <<'GITIGNORE'
 /indexes/
-/results/
-/scores/
 /logs/
 /inputs/
 /queue/
@@ -84,6 +82,12 @@ if [ ! -f "$WORK/.gitignore" ]; then
 !records/**
 !manifests/
 !manifests/**
+!results/
+!results/**
+!scores/
+!scores/**
+!settings_archive/
+!settings_archive/**
 !.gitignore
 GITIGNORE
   fi

@@ -1,0 +1,10 @@
+[Unit]
+Description=GraphRAG-Bench Tier-1 git sync pull (laptop hub)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@BENCH_ROOT@
+ExecStart=/bin/bash @BENCH_ROOT@/deploy/sync_pull.sh
+KillMode=none

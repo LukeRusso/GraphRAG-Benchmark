@@ -9,7 +9,12 @@ from langchain_core.embeddings import Embeddings
 from datasets import Dataset
 from langchain_openai import ChatOpenAI
 from ragas.embeddings import LangchainEmbeddingsWrapper
-from Evaluation.metrics import compute_context_relevance_v2 as compute_context_relevance, compute_evidence_recall
+from Evaluation.metrics import compute_evidence_recall
+from Evaluation.metrics.context_relevance_v2 import (
+    aggregate_max,
+    aggregate_topk,
+    compute_context_relevance_detailed,
+)
 from langchain_ollama import OllamaEmbeddings
 from Evaluation.llm import OllamaClient,OllamaWrapper
 
@@ -25,9 +30,12 @@ async def evaluate_dataset(
     """Evaluate context relevance and recall for a dataset"""
     results = {
         "context_relevancy": [],
+        "context_relevancy_top3": [],
+        "context_relevancy_max": [],
         "evidence_recall": []
     }
     detailed_results = [] if detailed_output else None
+    chunk_records = []
     
     ids = dataset["id"]
     questions = dataset["question"]
@@ -41,63 +49,65 @@ async def evaluate_dataset(
     
     async def evaluate_with_semaphore(i):
         async with semaphore:
-            sample_metrics = await evaluate_sample(
+            sample_metrics, pieces = await evaluate_sample(
                 question=questions[i],
                 contexts=contexts_list[i],
                 evidences=evidences[i],
                 llm=llm,
                 embeddings=embeddings
             )
-            if detailed_output:
-                return {
-                    "id": ids[i],
-                    "question": questions[i],
-                    "contexts": contexts_list[i],
-                    "evidences": evidences[i],
-                    "metrics": sample_metrics
-                }
-            return sample_metrics
+            chunk_record = {
+                "id": ids[i],
+                "pieces": pieces,
+                "context_relevancy": sample_metrics["context_relevancy"],
+                "context_relevancy_top3": sample_metrics["context_relevancy_top3"],
+                "context_relevancy_max": sample_metrics["context_relevancy_max"],
+            }
+            return {
+                "id": ids[i],
+                "question": questions[i],
+                "contexts": contexts_list[i],
+                "evidences": evidences[i],
+                "metrics": sample_metrics,
+                "_chunk_record": chunk_record,
+            }
 
     tasks = [evaluate_with_semaphore(i) for i in range(total_samples)]
-    sample_results = []
     completed = 0
     
     for future in asyncio.as_completed(tasks):
         try:
             result = await future
+            metrics_dict = result["metrics"]
+            for metric, score in metrics_dict.items():
+                if isinstance(score, (int, float)) and not np.isnan(score):
+                    results[metric].append(score)
+            chunk_records.append(result["_chunk_record"])
             if detailed_output and detailed_results is not None:
-                detailed_results.append(result)
-                # metrics aggregation (guard types for linters)
-                if isinstance(result, dict):
-                    metrics_dict = result.get("metrics")
-                    if isinstance(metrics_dict, dict):
-                        for metric, score in metrics_dict.items():
-                            if isinstance(score, (int, float)) and not np.isnan(score):
-                                results[metric].append(score)
-            else:
-                sample_results.append(result)
-                if isinstance(result, dict):
-                    for metric, score in result.items():
-                        if isinstance(score, (int, float)) and not np.isnan(score):
-                            results[metric].append(score)
+                detailed_results.append({
+                    "id": result["id"],
+                    "question": result["question"],
+                    "contexts": result["contexts"],
+                    "evidences": result["evidences"],
+                    "metrics": metrics_dict,
+                })
             completed += 1
             print(f"✅ Completed sample {completed}/{total_samples} - {(completed/total_samples)*100:.1f}%")
         except Exception as e:
             print(f"❌ Sample failed: {e}")
             completed += 1
-    
+
     avg_results = {
         "context_relevancy": np.nanmean(results["context_relevancy"]),
+        "context_relevancy_top3": np.nanmean(results["context_relevancy_top3"]),
+        "context_relevancy_max": np.nanmean(results["context_relevancy_max"]),
         "evidence_recall": np.nanmean(results["evidence_recall"])
     }
-    
+
+    output = {"average_scores": avg_results, "chunks": chunk_records}
     if detailed_output:
-        return {
-            "average_scores": avg_results,
-            "detailed": detailed_results
-        }
-    else:
-        return avg_results
+        output["detailed"] = detailed_results
+    return output
 
 
 async def evaluate_sample(
@@ -106,21 +116,21 @@ async def evaluate_sample(
     evidences: List[str],
     llm: Any,
     embeddings: Embeddings
-) -> Dict[str, float]:
-    """Evaluate retrieval metrics for a single sample"""
-    # Evaluate both metrics in parallel
-    relevance_task = compute_context_relevance(question, contexts, evidences, llm)
+) -> tuple[Dict[str, float], List[List[float]]]:
+    """Evaluate retrieval metrics for a single sample, returning metrics and per-piece chunk scores."""
+    relevance_task = compute_context_relevance_detailed(question, contexts, evidences, llm)
     recall_task = compute_evidence_recall(question, contexts, evidences, llm)
-    
-    # Wait for both tasks to complete
-    relevance_score, recall_score = await asyncio.gather(relevance_task, recall_task)
+
+    (relevance_score, pieces), recall_score = await asyncio.gather(relevance_task, recall_task)
 
     print(f"Relevance Score: {relevance_score}, Recall Score: {recall_score}")
 
     return {
         "context_relevancy": relevance_score,
+        "context_relevancy_top3": aggregate_topk(pieces),
+        "context_relevancy_max": aggregate_max(pieces),
         "evidence_recall": recall_score
-    }
+    }, pieces
 
 async def main(args: argparse.Namespace):
     """Main retrieval evaluation function"""
@@ -187,6 +197,7 @@ async def main(args: argparse.Namespace):
         grouped_data[q_type].append(item)
     
     all_results = {}
+    all_chunk_records = []
     
     # Evaluate each question type
     for question_type in list(grouped_data.keys()):
@@ -224,14 +235,19 @@ async def main(args: argparse.Namespace):
             max_concurrent=args.max_concurrent
         )
         
-        all_results[question_type] = results
-        print(f"\nResults for {question_type}:")
         if args.detailed_output:
-            for metric, score in results["average_scores"].items():
-                print(f"  {metric}: {score:.4f}")
+            all_results[question_type] = {
+                "average_scores": results["average_scores"],
+                "detailed": results["detailed"],
+            }
         else:
-            for metric, score in results.items():
-                print(f"  {metric}: {score:.4f}")
+            all_results[question_type] = results["average_scores"]
+        for chunk_record in results["chunks"]:
+            chunk_record["question_type"] = question_type
+            all_chunk_records.append(chunk_record)
+        print(f"\nResults for {question_type}:")
+        for metric, score in results["average_scores"].items():
+            print(f"  {metric}: {score:.4f}")
             
     # Save final results
     if args.output_file:
@@ -239,6 +255,13 @@ async def main(args: argparse.Namespace):
         os.makedirs(os.path.dirname(args.output_file), exist_ok=True)
         with open(args.output_file, 'w') as f:
             json.dump(all_results, f, indent=2)
+        chunks_path = os.path.join(
+            os.path.dirname(args.output_file),
+            os.path.splitext(os.path.basename(args.output_file))[0] + "_chunks.jsonl",
+        )
+        with open(chunks_path, "w") as f:
+            f.writelines(json.dumps(record) + "\n" for record in all_chunk_records)
+        print(f"\nSaved chunk scores to {chunks_path}...")
 
     await llm.close() if args.mode == "ollama" else None
     print('\nEvaluation complete.')

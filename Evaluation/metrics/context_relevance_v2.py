@@ -43,6 +43,41 @@ Question: "{question}"
 ### Your Response:
 """
  
+async def compute_context_relevance_detailed(
+    question: str,
+    contexts: List[str],
+    evidence: List[str],
+    llm: BaseLanguageModel,
+    callbacks: Callbacks = None,
+    max_retries: int = 3
+) -> tuple[float, List[List[float]]]:
+    """Headline relevance (mean of piece means) plus per-piece chunk scores on the 0-1 scale."""
+    if not question.strip() or not contexts or not any(c.strip() for c in contexts):
+        return 0.0, []
+
+    pieces: List[List[float]] = []
+    for context in contexts:
+        if not context.strip():
+            continue
+        if context.strip() == question.strip():
+            pieces.append([0.0])
+            continue
+        chunk_scores = []
+        for chunk in _chunk_context(context):
+            result = await _evaluate_single_context(
+                question, evidence, chunk, llm, callbacks, max_retries
+            )
+            if "relevance_score" in result:
+                chunk_scores.append(result["relevance_score"] / 2.0)
+        if chunk_scores:
+            pieces.append(chunk_scores)
+
+    if not pieces:
+        return 0.0, pieces
+    score = sum(sum(piece) / len(piece) for piece in pieces) / len(pieces)
+    return score, pieces
+
+
 async def compute_context_relevance(
     question: str,
     contexts: List[str],
@@ -55,42 +90,25 @@ async def compute_context_relevance(
     Evaluate relevance of contexts to question/evidence with chunking for long texts.
     Returns average score between 0.0 (irrelevant) and 1.0 (fully relevant).
     """
-    # Handle edge cases
-    if not question.strip() or not contexts or not any(c.strip() for c in contexts):
-        return 0.0
+    score, _pieces = await compute_context_relevance_detailed(
+        question, contexts, evidence, llm, callbacks, max_retries
+    )
+    return score
 
-    all_scores = []
-    
-    for context in contexts:
-        if not context.strip():
-            continue
-            
-        # Check for exact match with question
-        if context.strip() == question.strip():
-            all_scores.append(0.0)
-            continue
-            
-        # Process long contexts with chunking
-        chunks = _chunk_context(context)
-        
-        # Evaluate each chunk
-        chunk_scores = []
-        for chunk in chunks:
-            result = await _evaluate_single_context(
-                question, evidence, chunk, llm, callbacks, max_retries
-            )
-            if "relevance_score" in result:
-                # Convert 0-2 scale to 0-1 scale
-                chunk_score = result["relevance_score"] / 2.0
-                chunk_scores.append(chunk_score)
-        
-        # Calculate average for this context
-        if chunk_scores:
-            context_avg = sum(chunk_scores) / len(chunk_scores)
-            all_scores.append(context_avg)
-    
-    # Calculate final average across all contexts
-    return sum(all_scores) / len(all_scores) if all_scores else 0.0
+
+def aggregate_topk(pieces: List[List[float]], k: int = 3) -> float:
+    """Mean of the k highest chunk scores across all pieces (0.0 when no chunks)."""
+    flat = [score for piece in pieces for score in piece]
+    if not flat:
+        return 0.0
+    top = sorted(flat, reverse=True)[:k]
+    return sum(top) / len(top)
+
+
+def aggregate_max(pieces: List[List[float]]) -> float:
+    """Highest chunk score across all pieces (0.0 when no chunks)."""
+    flat = [score for piece in pieces for score in piece]
+    return max(flat) if flat else 0.0
 
 def _chunk_context(context: str, max_length: int = 21000, chunk_size: int = 3000) -> List[str]:
     """

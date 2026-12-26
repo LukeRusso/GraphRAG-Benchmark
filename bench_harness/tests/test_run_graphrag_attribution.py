@@ -83,7 +83,9 @@ def fake_global_search(calls, contributing, attribution_mode, metrics=None):
     return search
 
 
-def run_main_async(tmp_path, monkeypatch, module, mode, search_name, fake):
+def run_main_async(
+    tmp_path, monkeypatch, module, mode, search_name, fake, index_entry_id=None
+):
     """Drive main_async with fakes and return (results, sidecar records)."""
     root = tmp_path / "root"
     root.mkdir()
@@ -114,6 +116,7 @@ def run_main_async(tmp_path, monkeypatch, module, mode, search_name, fake):
         question_timeout=30,
         results=tmp_path / "results.json",
         sidecar=tmp_path / "sidecar.jsonl",
+        index_entry_id=index_entry_id,
     )
     monkeypatch.setattr(module, "load_snapshot", lambda output_dir: dummy_tables())
     monkeypatch.setattr(
@@ -129,7 +132,15 @@ def run_main_async(tmp_path, monkeypatch, module, mode, search_name, fake):
 
 
 def run_main_async_multi(
-    tmp_path, monkeypatch, module, questions, mode, search_name, fake, timeout
+    tmp_path,
+    monkeypatch,
+    module,
+    questions,
+    mode,
+    search_name,
+    fake,
+    timeout,
+    index_entry_id=None,
 ):
     """Drive main_async for many questions, returning exit code and records."""
     root = tmp_path / "root"
@@ -148,6 +159,7 @@ def run_main_async_multi(
         question_timeout=timeout,
         results=tmp_path / "results.json",
         sidecar=tmp_path / "sidecar.jsonl",
+        index_entry_id=index_entry_id,
     )
     monkeypatch.setattr(module, "load_snapshot", lambda output_dir: dummy_tables())
     monkeypatch.setattr(
@@ -386,7 +398,7 @@ def test_main_async_timeout_then_success_retries_once(tmp_path, monkeypatch):
 def test_main_async_permanent_timeout_writes_partial_and_exits_nonzero(
     tmp_path, monkeypatch
 ):
-    """Second timeout records failure, writes successes, exits 1."""
+    """Third timeout records failure, writes successes, exits 1."""
     calls = []
 
     async def search(**kwargs):
@@ -415,7 +427,7 @@ def test_main_async_permanent_timeout_writes_partial_and_exits_nonzero(
         timeout=0.05,
     )
     assert exit_code == 1
-    assert calls.count("Bad?") == 2
+    assert calls.count("Bad?") == 3
     assert [r["id"] for r in results] == ["q1"]
     assert [r["id"] for r in sidecar_records] == ["q1"]
     assert [r["id"] for r in sidecar_records] == [r["id"] for r in results]
@@ -455,3 +467,76 @@ def test_main_async_other_exception_writes_partial_without_retry(tmp_path, monke
     assert calls.count("Bad?") == 1
     assert [r["id"] for r in results] == ["q1"]
     assert [r["id"] for r in sidecar_records] == [r["id"] for r in results]
+
+
+def test_main_async_two_timeouts_then_success(tmp_path, monkeypatch):
+    """Two timeouts are retried in place and the third attempt succeeds."""
+    calls = []
+
+    async def flaky_search(**kwargs):
+        """Sleep past the timeout on the first two calls, then succeed."""
+        calls.append(kwargs)
+        if len(calls) <= 2:
+            await asyncio.sleep(5)
+        return (
+            "fake answer",
+            full_context(),
+            contributing_context(),
+            "cited",
+            sample_metrics(),
+        )
+
+    module = load_runner()
+    exit_code, results, sidecar_records = run_main_async_multi(
+        tmp_path,
+        monkeypatch,
+        module,
+        [make_question("q1", "Who?")],
+        "global",
+        "global_search",
+        flaky_search,
+        timeout=0.05,
+    )
+    assert exit_code is None
+    assert len(calls) == 3
+    assert [r["id"] for r in results] == ["q1"]
+    assert [r["id"] for r in sidecar_records] == ["q1"]
+
+
+def test_main_async_dispatch_logged_before_answer(tmp_path, monkeypatch, capsys):
+    """A dispatch line precedes the answered line for each question."""
+    calls = []
+    module = load_runner()
+    run_main_async_multi(
+        tmp_path,
+        monkeypatch,
+        module,
+        [make_question("q1", "Who?")],
+        "global",
+        "global_search",
+        fake_global_search(calls, contributing_context(), "cited"),
+        timeout=30,
+    )
+    out = capsys.readouterr().out
+    assert "dispatch q1 (global) attempt 1" in out
+    assert "answered q1 (global)" in out
+    assert out.index("dispatch q1") < out.index("answered q1")
+
+
+def test_main_async_stamps_index_entry_id(tmp_path, monkeypatch):
+    """Sidecar rows carry the index entry id when the runner is given one."""
+    calls = []
+    module = load_runner()
+    exit_code, _results, sidecar_records = run_main_async_multi(
+        tmp_path,
+        monkeypatch,
+        module,
+        [make_question("q1", "Who?")],
+        "global",
+        "global_search",
+        fake_global_search(calls, contributing_context(), "cited"),
+        timeout=30,
+        index_entry_id="entry-index-1",
+    )
+    assert exit_code is None
+    assert sidecar_records[0]["index_entry_id"] == "entry-index-1"

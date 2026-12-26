@@ -154,7 +154,11 @@ async def main_async(args):
         """Answer one question under the concurrency semaphore and record it."""
         async with semaphore:
             started = time.time()
-            for attempt in range(2):
+            for attempt in range(3):
+                print(
+                    f"dispatch {question['id']} ({args.mode}) attempt {attempt + 1}",
+                    flush=True,
+                )
                 try:
                     (
                         response,
@@ -175,7 +179,7 @@ async def main_async(args):
                     )
                     break
                 except TimeoutError:
-                    if attempt == 0:
+                    if attempt < 2:
                         print(
                             f"question {question['id']} timed out after {args.question_timeout}s; retrying",
                             flush=True,
@@ -201,6 +205,9 @@ async def main_async(args):
                 "context_ids": ids,
                 "attribution_mode": effective_attribution_mode,
             }
+            index_entry_id = getattr(args, "index_entry_id", None)
+            if index_entry_id is not None:
+                sidecar_record["index_entry_id"] = index_entry_id
             if metrics is not None:
                 sidecar_record["prompt_tokens"] = metrics["prompt_tokens"]
                 sidecar_record["output_tokens"] = metrics["output_tokens"]
@@ -278,6 +285,7 @@ def main(argv=None):
     parser.add_argument("--question-timeout", type=float, default=7200)
     parser.add_argument("--results", required=True, type=Path)
     parser.add_argument("--sidecar", required=True, type=Path)
+    parser.add_argument("--index-entry-id", default=None)
     args = parser.parse_args(argv)
 
     import asyncio

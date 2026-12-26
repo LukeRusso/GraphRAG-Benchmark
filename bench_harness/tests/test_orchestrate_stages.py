@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import subprocess
@@ -185,18 +186,22 @@ def stub_run(monkeypatch, tmp_path, answers):
 
     def fake_run(cmd, **kwargs):
         results = cmd[cmd.index("--results") + 1]
-        Path(results).write_text(json.dumps([{"id": str(i)} for i in range(answers)]))
         sidecar_seen = cmd[cmd.index("--sidecar") + 1]
+        Path(results).with_suffix(".results_seen").write_text(
+            str(Path(results).exists())
+        )
         Path(sidecar_seen).with_suffix(".seen").write_text(
             str(Path(sidecar_seen).exists())
         )
+        Path(sidecar_seen).with_suffix(".cmd").write_text(json.dumps(cmd))
+        Path(results).write_text(json.dumps([{"id": str(i)} for i in range(answers)]))
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr("subprocess.run", fake_run)
 
 
 def test_run_queries_incomplete_results_retry(tmp_path, monkeypatch):
-    """A short results file is cleared and run_queries exits 1 for a retry."""
+    """A short results file is preserved and run_queries exits 1 for a retry."""
     stub_run(monkeypatch, tmp_path, answers=1)
     sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
     sidecar.parent.mkdir(parents=True, exist_ok=True)
@@ -204,8 +209,8 @@ def test_run_queries_incomplete_results_retry(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as raised:
         stages.run_queries(run_args(tmp_path))
     assert raised.value.code == 1
-    assert not (tmp_path / "results/global/Novel-X.json").exists()
-    assert not sidecar.exists()
+    results = json.loads((tmp_path / "results/global/Novel-X.json").read_text())
+    assert results == [{"id": "0"}]
     assert not (tmp_path / "manifests/query-complete-global.json").exists()
 
 
@@ -239,8 +244,8 @@ def test_run_queries_sweeps_inconsistent_sidecar(tmp_path, monkeypatch):
     assert seen == "False"
 
 
-def test_run_queries_keeps_consistent_sidecar(tmp_path, monkeypatch):
-    """Matching sidecar and results survive the pre-run sweep."""
+def test_run_queries_clears_complete_sidecar_and_results(tmp_path, monkeypatch):
+    """Matching sidecar and results counts are cleared for a fresh rerun."""
     stub_run(monkeypatch, tmp_path, answers=3)
     results_dir = tmp_path / "results/global"
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -252,7 +257,159 @@ def test_run_queries_keeps_consistent_sidecar(tmp_path, monkeypatch):
     )
     stages.run_queries(run_args(tmp_path))
     seen = (results_dir / "Novel-X.sidecar.seen").read_text()
-    assert seen == "True"
+    assert seen == "False"
+    assert (results_dir / "Novel-X.results_seen").read_text() == "False"
+
+
+def seed_sidecar_rows(work, rows, mtime=None):
+    """Write sidecar rows for Novel-X global and return the sidecar path."""
+    sidecar = work / "results/global/Novel-X.sidecar.jsonl"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    if mtime is not None:
+        os.utime(sidecar, (mtime, mtime))
+    return sidecar
+
+
+def seed_results_rows(work, ids):
+    """Write results rows for Novel-X global."""
+    results = work / "results/global/Novel-X.json"
+    results.parent.mkdir(parents=True, exist_ok=True)
+    results.write_text(json.dumps([{"id": row_id} for row_id in ids]))
+    return results
+
+
+def seed_query_job(work, created=None, params=None):
+    """Write a running query job file and return its id."""
+    job_id = "query-Novel-X-global"
+    directory = work / "queue/running"
+    directory.mkdir(parents=True, exist_ok=True)
+    job = {
+        "id": job_id,
+        "profile": "x",
+        "kind": "query",
+        "corpus": "Novel-X",
+        "params": params or {},
+    }
+    if created is not None:
+        job["created"] = created
+    (directory / f"{job_id}.json").write_text(json.dumps(job))
+    return job_id
+
+
+def sidecar_seen(work):
+    """Return whether the fake runner saw a sidecar at run start."""
+    return (work / "results/global/Novel-X.sidecar.seen").read_text()
+
+
+def test_run_queries_preserves_stamped_matching_sidecar(tmp_path, monkeypatch):
+    """Stamped rows matching the current entry id survive without results."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    seed_sidecar_rows(tmp_path, [{"id": "0", "index_entry_id": "entry-index-1"}])
+    stages.run_queries(run_args(tmp_path))
+    assert sidecar_seen(tmp_path) == "True"
+
+
+def test_run_queries_preserves_sidecar_matching_job_params(tmp_path, monkeypatch):
+    """Stamped rows matching job params survive even when args differ."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    seed_sidecar_rows(tmp_path, [{"id": "0", "index_entry_id": "entry-old"}])
+    args = run_args(tmp_path)
+    args.job_id = seed_query_job(tmp_path, params={"index_entry_id": "entry-old"})
+    stages.run_queries(args)
+    assert sidecar_seen(tmp_path) == "True"
+
+
+def test_run_queries_clears_stamped_mismatching_sidecar(tmp_path, monkeypatch):
+    """Stamped rows for another entry id are cleared without results."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    seed_sidecar_rows(tmp_path, [{"id": "0", "index_entry_id": "entry-old"}])
+    stages.run_queries(run_args(tmp_path))
+    assert sidecar_seen(tmp_path) == "False"
+
+
+def test_run_queries_preserves_legacy_sidecar_after_created(tmp_path, monkeypatch):
+    """Unstamped rows newer than job creation survive without results."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    created = datetime.datetime.fromtimestamp(
+        time.time() - 3600, datetime.UTC
+    ).isoformat()
+    seed_sidecar_rows(tmp_path, [{"id": "0"}], mtime=time.time())
+    args = run_args(tmp_path)
+    args.job_id = seed_query_job(tmp_path, created=created)
+    stages.run_queries(args)
+    assert sidecar_seen(tmp_path) == "True"
+
+
+def test_run_queries_clears_legacy_sidecar_before_created(tmp_path, monkeypatch):
+    """Unstamped rows older than job creation are cleared without results."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    created = datetime.datetime.fromtimestamp(time.time(), datetime.UTC).isoformat()
+    seed_sidecar_rows(tmp_path, [{"id": "0"}], mtime=time.time() - 3600)
+    args = run_args(tmp_path)
+    args.job_id = seed_query_job(tmp_path, created=created)
+    stages.run_queries(args)
+    assert sidecar_seen(tmp_path) == "False"
+
+
+def test_run_queries_differing_counts_preserve_sidecar_only(tmp_path, monkeypatch):
+    """Differing counts preserve the sidecar and clear only results."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    seed_sidecar_rows(tmp_path, [{"id": "0"}, {"id": "1"}])
+    seed_results_rows(tmp_path, ["0", "1", "2"])
+    stages.run_queries(run_args(tmp_path))
+    assert sidecar_seen(tmp_path) == "True"
+    seen = (tmp_path / "results/global/Novel-X.results_seen").read_text()
+    assert seen == "False"
+
+
+def test_run_queries_clears_results_without_sidecar(tmp_path, monkeypatch):
+    """Results without a sidecar are cleared before the runner starts."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    seed_results_rows(tmp_path, ["0"])
+    stages.run_queries(run_args(tmp_path))
+    seen = (tmp_path / "results/global/Novel-X.results_seen").read_text()
+    assert seen == "False"
+
+
+def test_run_queries_passes_index_entry_id_to_runner(tmp_path, monkeypatch):
+    """The runner command carries the resolved index entry id."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    stages.run_queries(run_args(tmp_path))
+    cmd = json.loads((tmp_path / "results/global/Novel-X.sidecar.cmd").read_text())
+    assert cmd[cmd.index("--index-entry-id") + 1] == "entry-index-1"
+
+
+def test_run_queries_runner_failure_preserves_outputs(tmp_path, monkeypatch):
+    """A nonzero runner exit keeps sidecar and results for resume."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    sidecar = seed_sidecar_rows(
+        tmp_path, [{"id": "0", "index_entry_id": "entry-index-1"}]
+    )
+
+    def failing_run(cmd, **kwargs):
+        """Write partial outputs and fail like a killed runner."""
+        Path(cmd[cmd.index("--results") + 1]).write_text(json.dumps([{"id": "0"}]))
+        with open(cmd[cmd.index("--sidecar") + 1], "a") as handle:
+            handle.write(json.dumps({"id": "1"}) + "\n")
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr("subprocess.run", failing_run)
+    with pytest.raises(SystemExit) as raised:
+        stages.run_queries(run_args(tmp_path))
+    assert raised.value.code == 1
+    assert sidecar.exists()
+    assert (tmp_path / "results/global/Novel-X.json").exists()
+
+
+def test_run_queries_appends_query_log(tmp_path, monkeypatch):
+    """The query log keeps earlier attempt output."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    log_path = tmp_path / "logs/query-Novel-X-global.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("previous attempt\n")
+    stages.run_queries(run_args(tmp_path))
+    assert log_path.read_text() == "previous attempt\n"
 
 
 def test_run_build_communities_success_writes_provenance(tmp_path, monkeypatch):

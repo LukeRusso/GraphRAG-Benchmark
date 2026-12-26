@@ -160,6 +160,115 @@ def expected_questions(bench_root, corpus):
     return sum(1 for row in rows if row["source"] == corpus)
 
 
+def _sidecar_rows(sidecar):
+    """Return parsed sidecar rows, skipping blank and broken lines."""
+    import json
+
+    rows = []
+    for line in sidecar.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return rows
+
+
+def _job_for_args(args):
+    """Return the queue job named by args, or None."""
+    from bench_harness.common import queue as job_queue
+
+    job_id, _attempt = _job_fields(args)
+    if not job_id:
+        return None
+    _state, path = job_queue.find_job(args.work, job_id)
+    if path is None:
+        return None
+    try:
+        return job_queue.load_job(path)
+    except (OSError, ValueError):
+        return None
+
+
+def _job_created_ts(job):
+    """Return a job created timestamp as epoch seconds, or None."""
+    import datetime
+
+    if not job:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(job.get("created")).timestamp()
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _current_index_entry_id(args, job):
+    """Return the index entry id the current job targets."""
+    params = job.get("params") if job and isinstance(job.get("params"), dict) else {}
+    return (
+        params.get("index_entry_id")
+        or params.get("input_entry_id")
+        or getattr(args, "index_entry_id", None)
+        or getattr(args, "input_entry_id", None)
+    )
+
+
+def _sidecar_resumable(args, job, sidecar, rows):
+    """Return True when sidecar rows provably belong to the current job."""
+    stamped = {
+        row.get("index_entry_id")
+        for row in rows
+        if isinstance(row, dict) and row.get("index_entry_id") is not None
+    }
+    if stamped:
+        return stamped == {_current_index_entry_id(args, job)}
+    created = _job_created_ts(job)
+    return created is not None and sidecar.stat().st_mtime > created
+
+
+def _result_ids(results):
+    """Return the ids recorded in a results json file."""
+    import json
+
+    return {row["id"] for row in json.loads(results.read_text())}
+
+
+def _sweep_query_outputs(args, corpus, results, sidecar):
+    """Reconcile sidecar and results before a query run."""
+    if results.exists() and sidecar.exists():
+        rows = _sidecar_rows(sidecar)
+        recorded = {row["id"] for row in rows if isinstance(row, dict) and "id" in row}
+        if len(recorded) == len(_result_ids(results)):
+            print(
+                f"clearing complete sidecar/results for {corpus} for fresh rerun",
+                flush=True,
+            )
+            sidecar.unlink(missing_ok=True)
+            results.unlink(missing_ok=True)
+        else:
+            print(
+                f"preserving sidecar and clearing inconsistent results for {corpus}",
+                flush=True,
+            )
+            results.unlink(missing_ok=True)
+        return
+    if sidecar.exists():
+        rows = _sidecar_rows(sidecar)
+        if _sidecar_resumable(args, _job_for_args(args), sidecar, rows):
+            print(f"preserving sidecar for {corpus} for resume", flush=True)
+        else:
+            print(
+                f"clearing sidecar for {corpus}: rows do not match current job",
+                flush=True,
+            )
+            sidecar.unlink(missing_ok=True)
+        return
+    if results.exists():
+        print(f"clearing results without sidecar for {corpus}", flush=True)
+        results.unlink(missing_ok=True)
+
+
 def run_queries(args):
     """Run one search mode over every indexed corpus."""
     import json
@@ -198,49 +307,37 @@ def run_queries(args):
         if args.dry_run:
             continue
         localise_settings(index_dir, runtime)
-        if sidecar.exists():
-            recorded = set()
-            for line in sidecar.read_text().splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    recorded.add(json.loads(line)["id"])
-                except (json.JSONDecodeError, KeyError):
-                    continue
-            present = set()
-            if results.exists():
-                present = {row["id"] for row in json.loads(results.read_text())}
-            if recorded != present:
-                print(f"clearing inconsistent sidecar/results for {corpus}", flush=True)
-                sidecar.unlink(missing_ok=True)
-                results.unlink(missing_ok=True)
+        _sweep_query_outputs(args, corpus, results, sidecar)
         _ensure_server(profile)
         backend = backend_for(profile)
         before = backend.snapshot()
         gpu_before = gpu_snapshot()
         started = time.time()
         log_path = args.work / "logs" / f"query-{corpus}-{args.mode}.log"
-        with log_path.open("w") as log:
+        cmd = [
+            args.python,
+            str(args.bench_root / "Examples/run_graphrag.py"),
+            "--root",
+            str(index_dir),
+            "--corpus",
+            corpus,
+            "--questions-file",
+            str(questions_file(args.bench_root, corpus)),
+            "--mode",
+            args.mode,
+            "--concurrency",
+            str(args.concurrency),
+            "--results",
+            str(results),
+            "--sidecar",
+            str(sidecar),
+        ]
+        if record.get("entry_id"):
+            cmd += ["--index-entry-id", record["entry_id"]]
+        with log_path.open("a") as log:
             try:
                 result = subprocess.run(
-                    [
-                        args.python,
-                        str(args.bench_root / "Examples/run_graphrag.py"),
-                        "--root",
-                        str(index_dir),
-                        "--corpus",
-                        corpus,
-                        "--questions-file",
-                        str(questions_file(args.bench_root, corpus)),
-                        "--mode",
-                        args.mode,
-                        "--concurrency",
-                        str(args.concurrency),
-                        "--results",
-                        str(results),
-                        "--sidecar",
-                        str(sidecar),
-                    ],
+                    cmd,
                     cwd=args.bench_root,
                     env=env,
                     stdout=log,
@@ -251,17 +348,22 @@ def run_queries(args):
                 returncode = result.returncode
             except subprocess.TimeoutExpired:
                 returncode = -9
+        incomplete = False
         if returncode == 0:
             expected = expected_questions(args.bench_root, corpus)
             answered = len(json.loads(results.read_text())) if results.exists() else 0
             if answered != expected:
                 print(
-                    f"incomplete results for {corpus}: {answered}/{expected} answers, clearing for retry",
+                    f"incomplete results for {corpus}: {answered}/{expected} answers, preserving sidecar/results for resume",
                     flush=True,
                 )
-                results.unlink(missing_ok=True)
-                sidecar.unlink(missing_ok=True)
+                incomplete = True
                 returncode = 1
+        if returncode != 0 and not incomplete:
+            print(
+                f"preserving sidecar/results for {corpus} for resume after runner exit {returncode}",
+                flush=True,
+            )
         usage = {
             "corpus": corpus,
             "mode": args.mode,

@@ -1,7 +1,9 @@
 import datetime
 import json
 import os
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from bench_harness.common import watchdog
 from bench_harness.common.served_metrics import (
@@ -400,3 +402,169 @@ def test_expected_model_from_serve_commands():
         == "alias"
     )
     assert watchdog._expected_model("some-binary --flag") is None
+
+
+def kill_setup(tmp_path, monkeypatch, stale_s, idle, recent=False):
+    """Seed one stale running query job and capture killpg targets."""
+    write_job(
+        tmp_path,
+        "running",
+        "query-Novel-X-global",
+        "qwen34b",
+        kind="query",
+        params={"mode": "global"},
+    )
+    sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text("{}\n")
+    stale_mtime = time.time() - stale_s
+    os.utime(sidecar, (stale_mtime, stale_mtime))
+    kills = []
+    monkeypatch.setattr(watchdog, "_server_idle", lambda job: idle)
+    monkeypatch.setattr(
+        watchdog, "_recent_retry_activity", lambda work, job, now: recent
+    )
+    monkeypatch.setattr(watchdog, "log", lambda message: None)
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: kills.append(pgid))
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **kwargs: SimpleNamespace(
+            stdout="4242 4343 python Examples/run_graphrag.py --corpus Novel-X\n"
+        ),
+    )
+    return kills
+
+
+def test_kill_stale_runners_heavy_busy_not_killed(tmp_path, monkeypatch):
+    """A 1800s-stale runner with a busy server is left alone."""
+    kills = kill_setup(tmp_path, monkeypatch, stale_s=1800, idle=False)
+    watchdog.kill_stale_runners(tmp_path)
+    assert kills == []
+
+
+def test_kill_stale_runners_hung_idle_killed(tmp_path, monkeypatch):
+    """A 1800s-stale runner with an idle server and no retry is killed."""
+    kills = kill_setup(tmp_path, monkeypatch, stale_s=1800, idle=True)
+    watchdog.kill_stale_runners(tmp_path)
+    assert kills == [4343]
+
+
+def test_kill_stale_runners_recent_retry_not_killed(tmp_path, monkeypatch):
+    """A 1800s-stale idle runner with recent retry activity is left alone."""
+    kills = kill_setup(tmp_path, monkeypatch, stale_s=1800, idle=True, recent=True)
+    watchdog.kill_stale_runners(tmp_path)
+    assert kills == []
+
+
+def test_kill_stale_runners_fresh_stale_not_killed(tmp_path, monkeypatch):
+    """A runner stale for 300s is never killed even when idle."""
+    kills = kill_setup(tmp_path, monkeypatch, stale_s=300, idle=True)
+    watchdog.kill_stale_runners(tmp_path)
+    assert kills == []
+
+
+def test_kill_stale_runners_long_stale_busy_not_killed(tmp_path, monkeypatch):
+    """A 3700s-stale runner with a busy server is left alone."""
+    kills = kill_setup(tmp_path, monkeypatch, stale_s=3700, idle=False)
+    watchdog.kill_stale_runners(tmp_path)
+    assert kills == []
+
+
+def test_kill_stale_runners_long_stale_idle_killed(tmp_path, monkeypatch):
+    """A 3700s-stale runner with an idle server is killed."""
+    kills = kill_setup(tmp_path, monkeypatch, stale_s=3700, idle=True)
+    watchdog.kill_stale_runners(tmp_path)
+    assert kills == [4343]
+
+
+def test_kill_stale_runners_absolute_backstop_killed(tmp_path, monkeypatch):
+    """A 10900s-stale runner is killed even with a busy server."""
+    kills = kill_setup(tmp_path, monkeypatch, stale_s=10900, idle=False)
+    watchdog.kill_stale_runners(tmp_path)
+    assert kills == [4343]
+
+
+def test_kill_stale_runners_unknown_server_fallback(tmp_path, monkeypatch):
+    """Unknown server activity falls back to the 3600s rule."""
+    kills = kill_setup(tmp_path, monkeypatch, stale_s=1800, idle=None)
+    watchdog.kill_stale_runners(tmp_path)
+    assert kills == []
+    kills = kill_setup(tmp_path, monkeypatch, stale_s=3700, idle=None)
+    watchdog.kill_stale_runners(tmp_path)
+    assert kills == [4343]
+
+
+def write_job_log(work, content, mtime):
+    """Write one worker job log with a fixed mtime and return its path."""
+    log_path = work / "logs/job-query-Novel-X-global.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(content)
+    os.utime(log_path, (mtime, mtime))
+    return log_path
+
+
+def test_recent_retry_activity_fresh_timeout_line(tmp_path):
+    """A fresh job log naming a timeout counts as recent retry activity."""
+    now = time.time()
+    write_job_log(tmp_path, "question q1 timed out after 7200s; retrying\n", now)
+    job = {"id": "query-Novel-X-global"}
+    assert watchdog._recent_retry_activity(tmp_path, job, now) is True
+
+
+def test_recent_retry_activity_stale_log_not_recent(tmp_path):
+    """An old job log does not count even when it names a timeout."""
+    now = time.time()
+    write_job_log(tmp_path, "question q1 timed out after 7200s; retrying\n", now - 3600)
+    job = {"id": "query-Novel-X-global"}
+    assert watchdog._recent_retry_activity(tmp_path, job, now) is False
+
+
+def test_recent_retry_activity_fresh_log_without_marker(tmp_path):
+    """A fresh job log without timeout/retry lines is not recent activity."""
+    now = time.time()
+    write_job_log(tmp_path, "answered q1 (global)\n", now)
+    job = {"id": "query-Novel-X-global"}
+    assert watchdog._recent_retry_activity(tmp_path, job, now) is False
+    assert watchdog._recent_retry_activity(tmp_path, {"id": "missing"}, now) is False
+
+
+def test_parse_num_requests_running_gauge():
+    """The running gauge parses summed, labelled, and absent series."""
+    assert (
+        watchdog._parse_num_requests_running("vllm:num_requests_running 0.0\n") == 0.0
+    )
+    text = 'vllm:num_requests_running{engine="0"} 2.0\nvllm:num_requests_running 1.0\n'
+    assert watchdog._parse_num_requests_running(text) == 3.0
+    assert watchdog._parse_num_requests_running("vllm:other 1.0\n") is None
+
+
+def test_vllm_num_requests_running_fetch_failure_unknown(monkeypatch):
+    """A failed metrics fetch reports unknown activity."""
+
+    def fail(url, timeout=None):
+        """Raise like a refused metrics connection."""
+        raise OSError("refused")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    assert watchdog._vllm_num_requests_running("http://h/metrics") is None
+
+
+def test_server_idle_unknown_for_non_vllm_backend(monkeypatch):
+    """A non-vLLM profile backend leaves server activity unknown."""
+    profile = {"roles": {"embedding": {"provider": "ollama"}}}
+    monkeypatch.setattr(watchdog, "_profile_for_job", lambda job: profile)
+    assert watchdog._server_idle({}) is None
+
+
+def test_server_idle_from_vllm_running_count(monkeypatch):
+    """Zero running requests means idle and a positive count means busy."""
+    profile = {
+        "roles": {"reader": {"provider": "hosted_vllm", "base_url": "http://h:8000/v1"}}
+    }
+    monkeypatch.setattr(watchdog, "_profile_for_job", lambda job: profile)
+    monkeypatch.setattr(watchdog, "_vllm_num_requests_running", lambda url: 0.0)
+    assert watchdog._server_idle({}) is True
+    monkeypatch.setattr(watchdog, "_vllm_num_requests_running", lambda url: 2.0)
+    assert watchdog._server_idle({}) is False
+    monkeypatch.setattr(watchdog, "_vllm_num_requests_running", lambda url: None)
+    assert watchdog._server_idle({}) is None

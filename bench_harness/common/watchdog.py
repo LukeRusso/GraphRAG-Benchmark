@@ -12,6 +12,7 @@ import shutil
 import subprocess
 
 from bench_harness.common.runtime import load_runtime, substitute
+from bench_harness.common.served_metrics import VllmBackend, backend_for
 
 SERVER_SESSIONS = (
     "vllm",
@@ -23,6 +24,10 @@ SERVER_SESSIONS = (
 )
 BOOT_GRACE_POLLS = 24
 SIDECAR_STALE_S = 3600
+SIDECAR_EARLY_STALE_S = 600
+SIDECAR_ABSOLUTE_STALE_S = 10800
+RECENT_ACTIVITY_S = 600
+RECENT_ACTIVITY_MARKERS = ("timed out", "retrying")
 _DIRECT_PROCS = {}
 
 
@@ -334,6 +339,118 @@ def _started_ts(value):
         return None
 
 
+def _sidecar_path(work, job):
+    """Return the sidecar path for one query job."""
+    from pathlib import Path
+
+    mode = job.get("params", {}).get("mode", "local")
+    return Path(work) / "results" / mode / f"{job['corpus']}.sidecar.jsonl"
+
+
+def _stale_age(work, job, now):
+    """Return seconds since the job sidecar last advanced, or None."""
+    sidecar = _sidecar_path(work, job)
+    if sidecar.exists():
+        return now - sidecar.stat().st_mtime
+    started = _started_ts(job.get("started_at"))
+    return now - started if started is not None else None
+
+
+def _parse_num_requests_running(text):
+    """Return the summed vLLM num_requests_running gauge, or None if absent."""
+    import re
+
+    values = [
+        float(value)
+        for value in re.findall(
+            r"^vllm:num_requests_running(?:\{[^}]*\})? ([0-9.eE+-]+)$",
+            text,
+            re.MULTILINE,
+        )
+    ]
+    return sum(values) if values else None
+
+
+def _vllm_num_requests_running(url):
+    """Return vLLM running-request count at a metrics URL, or None if unknown."""
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            text = response.read().decode()
+    except (OSError, ValueError):
+        return None
+    return _parse_num_requests_running(text)
+
+
+def _profile_for_job(job):
+    """Return the loaded profile mapping for a job, or None when unavailable."""
+    from pathlib import Path
+
+    runtime = _runtime()
+    bench_root = (
+        runtime.bench_root
+        if runtime is not None
+        else str(Path(__file__).resolve().parents[2])
+    )
+    path = (
+        Path(bench_root)
+        / "bench_harness/graphrag/profiles"
+        / f"{job.get('profile')}.yaml"
+    )
+    if not path.exists():
+        return None
+    import yaml
+
+    try:
+        return load_profile(path)
+    except (OSError, TypeError, ValueError, KeyError, yaml.YAMLError):
+        return None
+
+
+def _server_idle(job):
+    """Return True when the job vLLM server runs nothing, False when busy, None when unknown."""
+    profile = _profile_for_job(job)
+    if profile is None:
+        return None
+    try:
+        backend = backend_for(profile)
+    except ValueError:
+        return None
+    if not isinstance(backend, VllmBackend):
+        return None
+    running = _vllm_num_requests_running(backend.url)
+    return None if running is None else running == 0
+
+
+def _recent_retry_activity(work, job, now):
+    """Return True when the job log was touched within RECENT_ACTIVITY_S and its tail shows a timeout/retry."""
+    from pathlib import Path
+
+    log_path = Path(work) / "logs" / f"job-{job.get('id')}.log"
+    if not log_path.exists() or now - log_path.stat().st_mtime > RECENT_ACTIVITY_S:
+        return False
+    tail = log_path.read_text(errors="ignore").splitlines()[-200:]
+    return any(
+        marker in line.lower() for line in tail for marker in RECENT_ACTIVITY_MARKERS
+    )
+
+
+def _should_kill_stale(stale_s, idle, recent):
+    """Return True when a stale runner should be killed under the activity matrix."""
+    if stale_s is None or stale_s <= SIDECAR_EARLY_STALE_S:
+        return False
+    if stale_s > SIDECAR_ABSOLUTE_STALE_S:
+        return True
+    if idle is None:
+        return stale_s > SIDECAR_STALE_S
+    if not idle:
+        return False
+    if stale_s <= SIDECAR_STALE_S:
+        return not recent
+    return True
+
+
 def stale_sidecars(work, now_ts=None):
     """Return sidecar paths for running jobs whose progress has stalled."""
     import time
@@ -346,15 +463,9 @@ def stale_sidecars(work, now_ts=None):
     for job in job_queue.list_jobs(Path(work))["running"]:
         if job.get("kind") != "query":
             continue
-        mode = job.get("params", {}).get("mode", "local")
-        sidecar = Path(work) / "results" / mode / f"{job['corpus']}.sidecar.jsonl"
-        if sidecar.exists():
-            if now - sidecar.stat().st_mtime > SIDECAR_STALE_S:
-                stale.append(sidecar)
-        else:
-            started = _started_ts(job.get("started_at"))
-            if started is not None and now - started > SIDECAR_STALE_S:
-                stale.append(sidecar)
+        age = _stale_age(work, job, now)
+        if age is not None and age > SIDECAR_STALE_S:
+            stale.append(_sidecar_path(work, job))
     return stale
 
 
@@ -362,14 +473,33 @@ def kill_stale_runners(work):
     """Kill process groups of run jobs whose sidecar progress has stalled."""
     import signal
     import subprocess
+    import time
+    from pathlib import Path
 
-    stale = stale_sidecars(work)
-    if not stale:
+    from bench_harness.common import queue as job_queue
+
+    now = time.time()
+    targets = []
+    idle_by_profile = {}
+    for job in job_queue.list_jobs(Path(work))["running"]:
+        if job.get("kind") != "query":
+            continue
+        age = _stale_age(work, job, now)
+        if age is None or age <= SIDECAR_EARLY_STALE_S:
+            continue
+        profile = job.get("profile")
+        if profile not in idle_by_profile:
+            idle_by_profile[profile] = _server_idle(job)
+        idle = idle_by_profile[profile]
+        recent = _recent_retry_activity(work, job, now)
+        if _should_kill_stale(age, idle, recent):
+            targets.append((_sidecar_path(work, job), age, idle))
+    if not targets:
         return
     out = subprocess.run(
         ["ps", "-eo", "pid,pgid,cmd"], capture_output=True, text=True, check=False
     ).stdout
-    for sidecar in stale:
+    for sidecar, age, idle in targets:
         corpus = sidecar.name.removesuffix(".sidecar.jsonl")
         for line in out.splitlines():
             parts = line.split(None, 2)
@@ -379,7 +509,10 @@ def kill_stale_runners(work):
                 continue
             try:
                 os.killpg(int(parts[1]), signal.SIGKILL)
-                log(f"killed stalled runner group {parts[1]} for {corpus}")
+                log(
+                    f"killed stalled runner group {parts[1]} for {corpus} "
+                    f"stale={round(age)}s idle={idle}"
+                )
             except (ProcessLookupError, PermissionError, ValueError):
                 continue
 

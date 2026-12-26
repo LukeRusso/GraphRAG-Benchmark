@@ -11,7 +11,12 @@ from langchain_core.embeddings import Embeddings
 from datasets import Dataset
 from langchain_openai import ChatOpenAI
 from langchain_community.embeddings import HuggingFaceBgeEmbeddings
-from Evaluation.metrics import compute_answer_correctness, compute_coverage_score, compute_faithfulness_score, compute_rouge_score
+from Evaluation.metrics import compute_answer_correctness, compute_coverage_score, compute_rouge_score
+from Evaluation.metrics.faithfulness_v2 import (
+    aggregate_any,
+    aggregate_corrob,
+    compute_faithfulness_detailed,
+)
 from langchain_ollama import OllamaEmbeddings
 from Evaluation.llm import OllamaClient, OllamaWrapper
 
@@ -57,11 +62,12 @@ async def evaluate_dataset(
     embeddings: Embeddings,
     max_concurrent: int = 3,  # Limit concurrent evaluations
     detailed_output: bool = False,
-    counts_out: Optional[Dict[str, Dict[str, int]]] = None
+    counts_out: Optional[Dict[str, Dict[str, int]]] = None,
+    faithfulness_chunks_out: Optional[List[Dict[str, Any]]] = None
 ) -> Dict[str, Any]:
     """Evaluate the metric scores on the entire dataset.
     If counts_out is given, it receives {metric: {"scored": n, "missing": m}} so averages can be reported with
-    how many answers they cover."""
+    how many answers they cover. Faithfulness chunk records are appended to faithfulness_chunks_out when given."""
     results = {metric: [] for metric in metrics}
     detailed_results = [] if detailed_output else None
     
@@ -79,7 +85,7 @@ async def evaluate_dataset(
     async def evaluate_with_semaphore(i):
         async with semaphore:
             _current_sample.set(ids[i])
-            sample_metrics = await evaluate_sample(
+            sample_metrics, faithfulness_detail = await evaluate_sample(
                 question=questions[i],
                 answer=answers[i],
                 contexts=contexts_list[i],
@@ -88,6 +94,16 @@ async def evaluate_dataset(
                 llm=llm,
                 embeddings=embeddings
             )
+            faith_record = None
+            if faithfulness_detail is not None:
+                faith_record = {
+                    "id": ids[i],
+                    "statements": faithfulness_detail["statements"],
+                    "matrix": faithfulness_detail["matrix"],
+                    "faithfulness": sample_metrics["faithfulness"],
+                    "faithfulness_full": sample_metrics["faithfulness_full"],
+                    "faithfulness_corrob": sample_metrics["faithfulness_corrob"],
+                }
             if detailed_output:
                 return {
                     "id": ids[i],
@@ -95,8 +111,10 @@ async def evaluate_dataset(
                     "ground_truth": ground_truths[i],
                     "generated_answer": answers[i],
                     "contexts": contexts_list[i],
-                    "metrics": sample_metrics
+                    "metrics": sample_metrics,
+                    "_faith_record": faith_record
                 }
+            sample_metrics["_faith_record"] = faith_record
             return sample_metrics
 
     tasks = [evaluate_with_semaphore(i) for i in range(total_samples)]
@@ -107,6 +125,9 @@ async def evaluate_dataset(
     for future in asyncio.as_completed(tasks):
         try:
             result = await future
+            faith_record = result.pop("_faith_record", None) if isinstance(result, dict) else None
+            if faith_record is not None and faithfulness_chunks_out is not None:
+                faithfulness_chunks_out.append(faith_record)
             if detailed_output and detailed_results is not None:
                 detailed_results.append(result)
                 # metrics aggregation (guard types for linters)
@@ -115,13 +136,13 @@ async def evaluate_dataset(
                     if isinstance(metrics_dict, dict):
                         for metric, score in metrics_dict.items():
                             if isinstance(score, (int, float)) and not np.isnan(score):
-                                results[metric].append(score)
+                                results.setdefault(metric, []).append(score)
             else:
                 sample_results.append(result)
                 if isinstance(result, dict):
                     for metric, score in result.items():
                         if isinstance(score, (int, float)) and not np.isnan(score):
-                            results[metric].append(score)
+                            results.setdefault(metric, []).append(score)
             completed += 1
             print(f"✅ Completed sample {completed}/{total_samples} - {(completed/total_samples)*100:.1f}%")
         except Exception as e:
@@ -141,6 +162,20 @@ async def evaluate_dataset(
     else:
         return avg_results
 
+async def _faithfulness_scores(
+    question: str,
+    answer: str,
+    contexts: List[str],
+    llm: Any
+) -> Tuple[float, float, float, List[str], List[List[Optional[int]]]]:
+    """Return headline, full-context and corroborated faithfulness with statements and matrix."""
+    headline, matrix, statements = await compute_faithfulness_detailed(
+        answer, contexts, llm, question=question
+    )
+    if not statements and answer.strip():
+        return headline, float("nan"), float("nan"), statements, matrix
+    return headline, aggregate_any(matrix), aggregate_corrob(matrix), statements, matrix
+
 async def evaluate_sample(
     question: str,
     answer: str,
@@ -149,9 +184,10 @@ async def evaluate_sample(
     metrics: List[str],
     llm: Any,
     embeddings: Embeddings
-) -> Dict[str, float]:
-    """Evaluate the metric scores for a single sample."""
+) -> Tuple[Dict[str, float], Optional[Dict[str, Any]]]:
+    """Evaluate the metric scores for a single sample, plus faithfulness chunk detail when scored."""
     results = {}
+    faithfulness_detail = None
     
     tasks = {}
     if "rouge_score" in metrics:
@@ -168,7 +204,7 @@ async def evaluate_sample(
         )
     
     if "faithfulness" in metrics:
-        tasks["faithfulness"] = compute_faithfulness_score(
+        tasks["faithfulness"] = _faithfulness_scores(
             question, answer, contexts, llm
         )
     
@@ -184,9 +220,19 @@ async def evaluate_sample(
     task_results = await asyncio.gather(*(run_metric(m, c) for m, c in tasks.items()))
 
     for i, metric in enumerate(tasks.keys()):
-        results[metric] = task_results[i]
+        if metric == "faithfulness" and isinstance(task_results[i], tuple):
+            headline, full, corrob, statements, matrix = task_results[i]
+            results["faithfulness"] = headline
+            results["faithfulness_full"] = full
+            results["faithfulness_corrob"] = corrob
+            faithfulness_detail = {"statements": statements, "matrix": matrix}
+        else:
+            results[metric] = task_results[i]
+            if metric == "faithfulness":
+                results["faithfulness_full"] = np.nan
+                results["faithfulness_corrob"] = np.nan
 
-    return results
+    return results, faithfulness_detail
 
 async def main(args: argparse.Namespace):
     """Main evaluation function that accepts command-line arguments."""
@@ -253,7 +299,7 @@ async def main(args: argparse.Namespace):
         'Fact Retrieval': ["rouge_score", "answer_correctness"],
         'Complex Reasoning': ["rouge_score", "answer_correctness"],
         'Contextual Summarize': ["answer_correctness", "coverage_score"],
-        'Creative Generation': ["answer_correctness", "coverage_score", "faithfulness"]
+        'Creative Generation': ["answer_correctness", "coverage_score", "faithfulness", "faithfulness_full", "faithfulness_corrob"]
     }
     
     # Group data by question type
@@ -266,6 +312,7 @@ async def main(args: argparse.Namespace):
     
     all_results = {}
     all_counts = {}
+    all_faithfulness_chunks = []
 
     # Evaluate each found question type (only those in metric_config)
     for question_type in list(grouped_data.keys()):
@@ -302,6 +349,7 @@ async def main(args: argparse.Namespace):
 
         # Perform evaluation
         counts = {}
+        faithfulness_chunks = []
         results = await evaluate_dataset(
             dataset=dataset,
             metrics=metric_config[question_type],
@@ -309,11 +357,13 @@ async def main(args: argparse.Namespace):
             embeddings=embedding,
             max_concurrent=args.max_concurrent,
             detailed_output=args.detailed_output,
-            counts_out=counts
+            counts_out=counts,
+            faithfulness_chunks_out=faithfulness_chunks
         )
 
         all_results[question_type] = results
         all_counts[question_type] = counts
+        all_faithfulness_chunks.extend(faithfulness_chunks)
         print(f"\nResults for {question_type}:")
         averages = results["average_scores"] if args.detailed_output else results
         for metric, score in averages.items():
@@ -331,6 +381,13 @@ async def main(args: argparse.Namespace):
         with open(counts_file, 'w') as f:
             json.dump(all_counts, f, indent=2)
         print(f"Saved scored/missing counts to {counts_file}")
+        faithfulness_chunks_file = os.path.join(
+            os.path.dirname(args.output_file),
+            os.path.splitext(os.path.basename(args.output_file))[0] + "_chunks.jsonl",
+        )
+        with open(faithfulness_chunks_file, 'w') as f:
+            f.writelines(json.dumps(record) + "\n" for record in all_faithfulness_chunks)
+        print(f"Saved faithfulness chunk records to {faithfulness_chunks_file}")
     await llm.close() if args.mode == "ollama" else None
     print('\nEvaluation complete.')
 

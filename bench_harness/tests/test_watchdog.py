@@ -568,3 +568,130 @@ def test_server_idle_from_vllm_running_count(monkeypatch):
     assert watchdog._server_idle({}) is False
     monkeypatch.setattr(watchdog, "_vllm_num_requests_running", lambda url: None)
     assert watchdog._server_idle({}) is None
+
+
+FAKE_PS_OUTPUT = (
+    "    PID    PPID    PGID CMD\n"
+    "   1111       1    1111 /python -m bench_harness.graphrag.orchestrate "
+    "--job-id job-orphan query --only Novel-X\n"
+    "   2222    9999    2222 /python -m bench_harness.graphrag.orchestrate "
+    "--job-id job-live query --only Novel-X\n"
+    "   3333       1    3333 /python -m bench_harness.graphrag.orchestrate worker\n"
+    "   4444       1    4444 python3 -c pass\n"
+    "   5555       1    5555 /python -m bench_harness.graphrag.orchestrate "
+    "--job-id job-other score --only Novel-X\n"
+)
+
+
+def fake_ps_output(monkeypatch, ps_output):
+    """Point subprocess.run at fixed ps output regardless of command."""
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **kwargs: SimpleNamespace(stdout=ps_output),
+    )
+
+
+def test_orphan_orch_groups_only_ppid1_orch_with_job_id(monkeypatch):
+    """Only orch processes reparented to init with a job id count as orphans."""
+    fake_ps_output(monkeypatch, FAKE_PS_OUTPUT)
+    assert watchdog.orphan_orch_groups() == [
+        ("job-orphan", 1111),
+        ("job-other", 5555),
+    ]
+
+
+def test_orphan_orch_groups_filters_to_given_job_ids(monkeypatch):
+    """A job-id filter keeps only orphan groups for the requested jobs."""
+    fake_ps_output(monkeypatch, FAKE_PS_OUTPUT)
+    assert watchdog.orphan_orch_groups(job_ids=["job-other"]) == [("job-other", 5555)]
+    assert watchdog.orphan_orch_groups(job_ids=[]) == []
+
+
+def orphan_ps_output(pgid):
+    """Return ps output holding one orphan orch process in the given group."""
+    return (
+        "    PID    PPID    PGID CMD\n"
+        f"   {pgid}       1    {pgid} /python -m bench_harness.graphrag.orchestrate "
+        "--job-id job-orphan query --only Novel-X\n"
+    )
+
+
+def setup_orphan_kill(monkeypatch, pgid, stubborn):
+    """Seed one orphan group and record killpg signals, sleeps, and logs."""
+    import signal
+
+    calls = []
+    sleeps = []
+    messages = []
+    term_sent = []
+
+    def fake_killpg(target_pgid, sig):
+        """Record signals; a TERM-sufficed group vanishes before signal 0."""
+        calls.append((target_pgid, sig))
+        if sig == signal.SIGTERM:
+            term_sent.append(target_pgid)
+        if sig == 0 and not stubborn and target_pgid in term_sent:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", fake_killpg)
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    monkeypatch.setattr(watchdog, "log", messages.append)
+    fake_ps_output(monkeypatch, orphan_ps_output(pgid))
+    return calls, sleeps, messages
+
+
+def test_kill_orphan_orch_groups_term_suffices_without_sigkill(monkeypatch):
+    """A group dying on SIGTERM gets no SIGKILL and is logged once."""
+    import signal
+
+    calls, sleeps, messages = setup_orphan_kill(monkeypatch, 5555, stubborn=False)
+    assert watchdog.kill_orphan_orch_groups() == [("job-orphan", 5555)]
+    assert calls == [(5555, signal.SIGTERM), (5555, 0)]
+    assert sleeps == [5]
+    assert messages == ["killed orphan orch group 5555 for job job-orphan"]
+
+
+def test_kill_orphan_orch_groups_stubborn_group_escalates_to_sigkill(monkeypatch):
+    """A group surviving SIGTERM is rechecked then SIGKILLed."""
+    import signal
+
+    calls, sleeps, messages = setup_orphan_kill(monkeypatch, 5555, stubborn=True)
+    assert watchdog.kill_orphan_orch_groups() == [("job-orphan", 5555)]
+    assert calls == [(5555, signal.SIGTERM), (5555, 0), (5555, signal.SIGKILL)]
+    assert sleeps == [5]
+    assert (
+        messages[-1] == "SIGKILL orphan orch group 5555 for job job-orphan after TERM"
+    )
+
+
+def test_kill_orphan_orch_groups_refuses_own_process_group(monkeypatch):
+    """The caller's own process group is never signalled."""
+    own_pgid = os.getpgrp()
+    calls, sleeps, messages = setup_orphan_kill(monkeypatch, own_pgid, stubborn=True)
+    assert watchdog.kill_orphan_orch_groups() == []
+    assert calls == []
+    assert sleeps == []
+    assert messages == []
+
+
+def test_kill_orphan_orch_groups_tolerates_already_dead_group(monkeypatch):
+    """A group gone before SIGTERM is skipped without sleeping or logging."""
+    calls = []
+
+    def dead_killpg(pgid, sig):
+        """Record the signal then report the group already gone."""
+        calls.append((pgid, sig))
+        raise ProcessLookupError
+
+    sleeps = []
+    messages = []
+    monkeypatch.setattr(os, "killpg", dead_killpg)
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    monkeypatch.setattr(watchdog, "log", messages.append)
+    fake_ps_output(monkeypatch, orphan_ps_output(5555))
+    assert watchdog.kill_orphan_orch_groups() == []
+    import signal
+
+    assert [sig for _, sig in calls] == [signal.SIGTERM]
+    assert sleeps == []
+    assert messages == []

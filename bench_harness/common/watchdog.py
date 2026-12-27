@@ -220,6 +220,83 @@ def _direct_spawn(session, command):
     return proc
 
 
+def _parse_orphan_orch_groups(ps_output, job_ids=None):
+    """Return (job_id, pgid) pairs for orphaned orch processes in ps output."""
+    allowed_job_ids = None if job_ids is None else set(job_ids)
+    groups = []
+    seen_pgids = set()
+    for line in ps_output.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) != 4:
+            continue
+        if not (parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit()):
+            continue
+        ppid = int(parts[1])
+        pgid = int(parts[2])
+        cmd = parts[3]
+        if ppid != 1 or "bench_harness.graphrag.orchestrate" not in cmd:
+            continue
+        tokens = cmd.split()
+        if "--job-id" not in tokens:
+            continue
+        job_id_index = tokens.index("--job-id")
+        if job_id_index + 1 >= len(tokens):
+            continue
+        job_id = tokens[job_id_index + 1]
+        if allowed_job_ids is not None and job_id not in allowed_job_ids:
+            continue
+        if pgid in seen_pgids:
+            continue
+        seen_pgids.add(pgid)
+        groups.append((job_id, pgid))
+    return groups
+
+
+def orphan_orch_groups(job_ids=None):
+    """Return (job_id, pgid) pairs for orphaned orch processes in live ps output."""
+    out = subprocess.run(
+        ["ps", "-eo", "pid,ppid,pgid,cmd"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    return _parse_orphan_orch_groups(out, job_ids=job_ids)
+
+
+def kill_orphan_orch_groups(job_ids=None):
+    """Terminate orphaned orch process groups, escalating survivors to SIGKILL."""
+    import signal
+    import time
+
+    groups = [
+        (job_id, pgid)
+        for job_id, pgid in orphan_orch_groups(job_ids=job_ids)
+        if pgid > 1 and pgid != os.getpgrp()
+    ]
+    killed = []
+    for job_id, pgid in groups:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            continue
+        log(f"killed orphan orch group {pgid} for job {job_id}")
+        killed.append((job_id, pgid))
+    if not killed:
+        return killed
+    time.sleep(5)
+    for job_id, pgid in killed:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):
+            continue
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            continue
+        log(f"SIGKILL orphan orch group {pgid} for job {job_id} after TERM")
+    return killed
+
+
 def kill_server_sessions():
     """Kill every known model-server tmux session."""
     _kill_direct_procs()
@@ -522,6 +599,7 @@ def main():
     runtime = _require_runtime()
     os.makedirs(f"{runtime.bench_work}/work/logs", exist_ok=True)
     kill_stale_runners(f"{runtime.bench_work}/work")
+    kill_orphan_orch_groups()
     profile_path = active_profile_path(f"{runtime.bench_work}/work")
     ensure_server_for_profile(load_profile(profile_path))
     ensure_worker(profile_path)

@@ -257,3 +257,39 @@ def test_kind_timeout_matches_measured_sizing(kind, expected_s):
     """Kind timeouts equal ceil(1.5x measured max) floored at prior values, score 48h."""
     assert worker.KIND_TIMEOUTS[kind] == expected_s
     assert worker._kind_timeout(kind) == expected_s
+
+
+def test_worker_startup_kills_orphan_orchs_for_recovered_jobs_before_claiming(
+    tmp_path, monkeypatch
+):
+    """Startup kills orphan orch trees for recovered jobs before the claim loop."""
+    monkeypatch.setenv("BENCH_NO_GIT", "1")
+    write_profile(
+        tmp_path, "apiprof", {"roles": {"extraction": {"provider": "openai"}}}
+    )
+    events = []
+
+    def fake_recover(work, actor=None):
+        """Report one recovered job without touching the queue tree."""
+        events.append(("recover", work))
+        return ["job-old"]
+
+    def fake_kill_orphans(job_ids=None):
+        """Record the orphan cleanup call and its job filter."""
+        events.append(("kill_orphans", list(job_ids or [])))
+
+    def fake_execute(args, job):
+        """Record execution after startup cleanup and succeed."""
+        events.append(("execute", job["id"]))
+        return 0
+
+    monkeypatch.setattr(job_queue, "recover", fake_recover)
+    monkeypatch.setattr(watchdog, "kill_orphan_orch_groups", fake_kill_orphans)
+    monkeypatch.setattr(worker, "execute_job", fake_execute)
+    job_queue.enqueue(tmp_path, job_dict("job-1", profile="apiprof"))
+    assert worker.cmd_worker(worker_args(tmp_path, tmp_path)) == 0
+    assert events == [
+        ("recover", tmp_path),
+        ("kill_orphans", ["job-old"]),
+        ("execute", "job-1"),
+    ]

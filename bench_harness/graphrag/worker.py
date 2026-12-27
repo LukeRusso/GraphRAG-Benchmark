@@ -310,6 +310,7 @@ def cmd_worker(args):
     once = bool(getattr(args, "once", False))
     budget = getattr(args, "time_budget_s", None)
     recovered = job_queue.recover(args.work, actor=actor)
+    watchdog.kill_orphan_orch_groups(recovered)
     if recovered:
         print(f"recovered interrupted jobs: {recovered}", flush=True)
     idle_ticks = 0

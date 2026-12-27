@@ -53,12 +53,61 @@ def run_driver(bench_root, python, module, args, results_file, output_file, extr
     return json.loads(output_file.read_text())
 
 
+def bench_fork_sha(bench_root):
+    """Return the bench fork commit at bench_root."""
+    import subprocess
+
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=bench_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def _load_json_if_parses(path):
+    """Return the JSON parsed from path, or None when missing or corrupt."""
+    import json
+
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _resumable_phase_output(out_dir, phase, fingerprint, output_name, counts_name=None):
+    """Return parsed phase output when its marker fingerprint still matches."""
+    marker = _load_json_if_parses(out_dir / f"{phase}.provenance.json")
+    if not isinstance(marker, dict) or marker.get("phase") != phase:
+        return None
+    if any(marker.get(key) != value for key, value in fingerprint.items()):
+        return None
+    output = _load_json_if_parses(out_dir / output_name)
+    if output is None:
+        return None
+    if counts_name is not None and _load_json_if_parses(out_dir / counts_name) is None:
+        return None
+    return output
+
+
+def _write_phase_marker(out_dir, phase, fingerprint):
+    """Best-effort write of one phase fingerprint marker."""
+    import json
+    import sys
+
+    marker_path = out_dir / f"{phase}.provenance.json"
+    try:
+        marker_path.write_text(json.dumps({"phase": phase, **fingerprint}, indent=2))
+    except OSError as error:
+        print(f"warning: could not write {marker_path}: {error}", file=sys.stderr)
+
+
 def main(argv=None):
     """Score one results file and write summary, truncations, and provenance."""
     import argparse
     import hashlib
     import json
-    import subprocess
     from pathlib import Path
 
     parser = argparse.ArgumentParser()
@@ -79,24 +128,46 @@ def main(argv=None):
     results = json.loads(args.results.read_text())
     extra = ["--num_samples", str(args.num_samples)] if args.num_samples else []
 
-    generation = run_driver(
-        args.bench_root,
-        args.bench_python,
-        "Evaluation.generation_eval",
-        args,
-        args.results,
-        args.out_dir / "generation.json",
-        extra,
+    fork_sha = bench_fork_sha(args.bench_root)
+    fingerprint = {
+        "results_sha256": hashlib.sha256(args.results.read_bytes()).hexdigest(),
+        "judge_mode": args.judge_mode,
+        "judge_model": args.judge_model,
+        "bench_fork_sha": fork_sha,
+    }
+
+    generation = _resumable_phase_output(
+        args.out_dir,
+        "generation",
+        fingerprint,
+        "generation.json",
+        "generation_counts.json",
     )
-    retrieval = run_driver(
-        args.bench_root,
-        args.bench_python,
-        "Evaluation.retrieval_eval",
-        args,
-        args.results,
-        args.out_dir / "retrieval.json",
-        extra,
+    if generation is None:
+        generation = run_driver(
+            args.bench_root,
+            args.bench_python,
+            "Evaluation.generation_eval",
+            args,
+            args.results,
+            args.out_dir / "generation.json",
+            extra,
+        )
+        _write_phase_marker(args.out_dir, "generation", fingerprint)
+    retrieval = _resumable_phase_output(
+        args.out_dir, "retrieval", fingerprint, "retrieval.json"
     )
+    if retrieval is None:
+        retrieval = run_driver(
+            args.bench_root,
+            args.bench_python,
+            "Evaluation.retrieval_eval",
+            args,
+            args.results,
+            args.out_dir / "retrieval.json",
+            extra,
+        )
+        _write_phase_marker(args.out_dir, "retrieval", fingerprint)
 
     truncations = truncation_stats(results)
     (args.out_dir / "truncations.json").write_text(json.dumps(truncations, indent=2))
@@ -105,16 +176,9 @@ def main(argv=None):
     for counts_path in sorted(args.out_dir.glob("*_counts.json")):
         counts[counts_path.name] = json.loads(counts_path.read_text())
 
-    fork_sha = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=args.bench_root,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
     provenance = {
         "bench_fork_sha": fork_sha,
-        "results_sha256": hashlib.sha256(args.results.read_bytes()).hexdigest(),
+        "results_sha256": fingerprint["results_sha256"],
         "judge_mode": args.judge_mode,
         "judge_model": args.judge_model,
         "judge_temperature": 0.0,

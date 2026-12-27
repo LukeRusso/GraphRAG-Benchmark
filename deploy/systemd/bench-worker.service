@@ -14,4 +14,4 @@ StandardOutput=append:@WORK@/logs/worker.log
 StandardError=append:@WORK@/logs/worker.log
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

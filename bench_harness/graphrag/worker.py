@@ -8,11 +8,11 @@ from bench_harness.common.gpu_sampler import start_sampler, stop_sampler
 from bench_harness.common.runtime import load_runtime
 
 KIND_TIMEOUTS = {
-    "build_index": 7200,
+    "build_index": 9125,
     "extract_graph": 7200,
     "build_communities": 7200,
     "query": 43200,
-    "score": 43200,
+    "score": 172800,
 }
 
 

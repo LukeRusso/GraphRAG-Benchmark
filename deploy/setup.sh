@@ -109,15 +109,16 @@ if [ "$INSTALL_UNITS" = "1" ]; then
     echo "error: --install-units needs systemctl" >&2
     exit 1
   fi
-  for unit in bench-watchdog.service bench-watchdog.timer; do
+  for unit in bench-watchdog.service bench-watchdog.timer bench-worker.service; do
     rendered="$(mktemp)"
-    sed -e "s|@USER@|$(id -un)|g" -e "s|@BENCH_ROOT@|$BENCH_ROOT|g" -e "s|@PYTHON@|$PYTHON_BIN|g" \
+    sed -e "s|@USER@|$(id -un)|g" -e "s|@BENCH_ROOT@|$BENCH_ROOT|g" -e "s|@PYTHON@|$PYTHON_BIN|g" -e "s|@WORK@|$WORK|g" \
       "$SCRIPT_DIR/systemd/$unit" > "$rendered"
     run sudo install -m 644 "$rendered" "/etc/systemd/system/$unit"
     rm -f "$rendered"
   done
   run sudo systemctl daemon-reload
   run sudo systemctl enable --now bench-watchdog.timer
+  run sudo systemctl enable --now bench-worker.service
 fi
 
 echo "setup complete (dry-run=$DRY_RUN install_units=$INSTALL_UNITS)"

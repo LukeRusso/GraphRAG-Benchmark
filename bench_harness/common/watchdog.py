@@ -391,8 +391,42 @@ def load_profile(path):
         return substitute(yaml.safe_load(handle), _require_runtime())
 
 
+def _bench_worker_unit_scope():
+    """Return systemctl scope args for the installed bench-worker unit, or None."""
+    for scope_args in ([], ["--user"]):
+        result = subprocess.run(
+            ["systemctl", *scope_args, "cat", "bench-worker"],
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            return scope_args
+    return None
+
+
+def _bench_worker_unit_active(scope_args):
+    """Return True when the bench-worker unit reports active in the given scope."""
+    result = subprocess.run(
+        ["systemctl", *scope_args, "is-active", "bench-worker"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip() == "active"
+
+
 def ensure_worker(profile_path):
-    """Relaunch the queue worker tmux session when it is missing."""
+    """Start the bench-worker unit when installed, else relaunch the tmux worker."""
+    scope_args = _bench_worker_unit_scope()
+    if scope_args is not None:
+        if not _bench_worker_unit_active(scope_args):
+            log("bench-worker unit inactive, starting")
+            subprocess.run(
+                ["systemctl", *scope_args, "start", "bench-worker"],
+                capture_output=True,
+                check=False,
+            )
+        return
     if tmux_has("bench-worker"):
         return
     runtime = _require_runtime()

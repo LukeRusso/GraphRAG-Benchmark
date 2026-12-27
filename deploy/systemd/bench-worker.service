@@ -1,0 +1,17 @@
+[Unit]
+Description=GraphRAG-Bench queue worker
+After=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@BENCH_ROOT@
+Environment=GRAPHRAG_API_KEY=localdummy
+ExecStart=@PYTHON@ -m bench_harness.graphrag.orchestrate --profile @BENCH_ROOT@/bench_harness/graphrag/profiles/qwen34b.yaml worker
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:@WORK@/logs/worker.log
+StandardError=append:@WORK@/logs/worker.log
+
+[Install]
+WantedBy=multi-user.target

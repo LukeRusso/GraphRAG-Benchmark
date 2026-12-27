@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from bench_harness.common import watchdog
 from bench_harness.common.served_metrics import (
     LlamaCppBackend,
@@ -695,3 +697,88 @@ def test_kill_orphan_orch_groups_tolerates_already_dead_group(monkeypatch):
     assert [sig for _, sig in calls] == [signal.SIGTERM]
     assert sleeps == []
     assert messages == []
+
+
+def install_fake_systemctl(
+    monkeypatch, system_exists, system_active, user_exists, user_active
+):
+    """Replace subprocess.run with a systemctl fake and record tmux relaunches."""
+    calls = []
+    tmux_starts = []
+
+    def fake_run(cmd, **kwargs):
+        """Answer systemctl cat/is-active/start and tmux probes from the fake state."""
+        calls.append(list(cmd))
+        if cmd[0] == "tmux":
+            return SimpleNamespace(returncode=1, stdout="")
+        if cmd[0] != "systemctl":
+            raise AssertionError(f"unexpected command {cmd}")
+        in_user_scope = "--user" in cmd
+        exists = user_exists if in_user_scope else system_exists
+        active = user_active if in_user_scope else system_active
+        if "cat" in cmd:
+            return SimpleNamespace(returncode=0 if exists else 1, stdout="[Unit]\n")
+        if "is-active" in cmd:
+            return SimpleNamespace(
+                returncode=0 if active else 3,
+                stdout="active\n" if active else "inactive\n",
+            )
+        if "start" in cmd:
+            return SimpleNamespace(returncode=0, stdout="")
+        raise AssertionError(f"unexpected systemctl command {cmd}")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr(watchdog, "log", lambda message: None)
+    monkeypatch.setattr(watchdog, "tmux_start", lambda s, c: tmux_starts.append((s, c)))
+    return calls, tmux_starts
+
+
+@pytest.mark.parametrize(
+    "system_exists,system_active,user_exists,user_active,expected_starts,expected_tmux",
+    [
+        (True, True, False, False, [], 0),
+        (True, False, False, False, [["systemctl", "start", "bench-worker"]], 0),
+        (False, False, True, True, [], 0),
+        (
+            False,
+            False,
+            True,
+            False,
+            [["systemctl", "--user", "start", "bench-worker"]],
+            0,
+        ),
+        (False, False, False, False, [], 1),
+    ],
+    ids=[
+        "system-active-no-start-no-tmux",
+        "system-inactive-system-start",
+        "system-missing-user-active-nothing",
+        "system-missing-user-inactive-user-start",
+        "both-missing-tmux-fallback-relaunch",
+    ],
+)
+def test_ensure_worker_systemd_matrix(
+    monkeypatch,
+    system_exists,
+    system_active,
+    user_exists,
+    user_active,
+    expected_starts,
+    expected_tmux,
+):
+    """ensure_worker starts the found scope's unit, else falls back to tmux."""
+    calls, tmux_starts = install_fake_systemctl(
+        monkeypatch, system_exists, system_active, user_exists, user_active
+    )
+    watchdog.ensure_worker("/profiles/qwen34b.yaml")
+    starts = [cmd for cmd in calls if "start" in cmd]
+    assert starts == expected_starts
+    assert len(tmux_starts) == expected_tmux
+    if expected_tmux:
+        session, command = tmux_starts[0]
+        assert session == "bench-worker"
+        assert "-m bench_harness.graphrag.orchestrate" in command
+        assert calls[0] == ["systemctl", "cat", "bench-worker"]
+        assert calls[1] == ["systemctl", "--user", "cat", "bench-worker"]
+    if system_exists:
+        assert not any("--user" in cmd for cmd in calls)

@@ -26,7 +26,9 @@ resolve time; the sole derivation site for legacy dirs is
    `indexes/`, `logs/`, `inputs/` are ignored).
 4. `deploy/bench.sh preflight` — must exit 0 (warnings allowed). Fix every
    FAIL before continuing.
-5. Desktop/VM only: `deploy/bench.sh install-units` (watchdog timer).
+5. Desktop/VM only: `deploy/bench.sh install-units` (watchdog timer and the
+   `bench-worker` service; on the VM render the worker unit for user scope as
+   described under *Worker service* below).
 6. `deploy/bench.sh smoke` — one corpus end-to-end (extract_graph →
    build_communities → query → score) against an **empty queue** with the
    worker running. Do not bulk enqueue until smoke passes.
@@ -48,13 +50,41 @@ resolve time; the sole derivation site for legacy dirs is
 1. Disable the timer: `sudo systemctl disable --now bench-watchdog.timer`
    (desktop/VM) so the watchdog cannot relaunch the worker.
 2. Stop the worker at a job boundary: note the running job, let it finish (or
-   accept recover-on-restart), then `tmux kill-session -t bench-worker`
-   (**note:** job subprocesses are session leaders — kill by process group if
-   strays remain: `ps` for `run_graphrag`, `kill -9 -<pgid>`).
+   accept recover-on-restart), then stop the service — desktop (system
+   scope): `sudo systemctl stop bench-worker`; VM (user scope):
+   `systemctl --user stop bench-worker` (**note:** job subprocesses are
+   session leaders — kill by process group if strays remain: `ps` for
+   `run_graphrag`, `kill -9 -<pgid>`).
 3. Snapshot state: `bench.sh queue list`; `queue/running/` jobs will be
    recovered to pending on next worker start.
-4. Resume: start worker (watchdog pass or `bench.sh` worker launch), re-enable
-   timer last.
+4. Resume: start the worker service (`sudo systemctl start bench-worker` on
+   desktop, `systemctl --user start bench-worker` on the VM, or a watchdog
+   pass), re-enable timer last.
+
+## Worker service
+
+The worker runs as the `bench-worker` systemd service (template
+`deploy/systemd/bench-worker.service`, rendered and installed alongside the
+watchdog units by `deploy/setup.sh --install-units`). On desktop it is a
+system unit; on the VM use the same template minus the `User=` line,
+installed into the user unit dir
+(`~/.config/systemd/user/bench-worker.service`), followed by
+`systemctl --user daemon-reload` and `systemctl --user enable --now bench-worker`.
+
+- Desktop (system scope): `sudo systemctl status bench-worker`,
+  `sudo systemctl restart bench-worker`, journal via
+  `sudo journalctl -u bench-worker -f`.
+- VM (user scope): `systemctl --user status bench-worker`,
+  `systemctl --user restart bench-worker`, journal via
+  `journalctl --user -u bench-worker -f`.
+- The service appends stdout/stderr to `work/logs/worker.log`, so the log
+  tail used elsewhere in this runbook still applies.
+- Migration from tmux: stop the legacy tmux session before installing or
+  enabling the service (`tmux kill-session -t bench-worker`) so two workers
+  cannot claim the same queue. The watchdog's `ensure_worker` probes for the
+  unit first (system scope, then `--user`) and only falls back to relaunching
+  the tmux `bench-worker` session verbatim on hosts where no unit is
+  installed, so pre-migration hosts keep working until migrated.
 
 ## Failure triage (in order)
 

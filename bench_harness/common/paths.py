@@ -28,6 +28,38 @@ def score_out_dir_for(work, judge_label, arm, variant, mode, corpus):
     return Path(work) / "scores" / judge_label / arm / variant / mode / corpus
 
 
+def usage_manifest_name(corpus, arm, variant, mode):
+    """Return usage-<corpus>-<arm>-<variant>-<mode>.json for one query run."""
+    _require_scoped(corpus, "corpus", "usage manifest")
+    _require_scoped(arm, "arm", "usage manifest")
+    _require_scoped(variant, "variant", "usage manifest")
+    _require_scoped(mode, "mode", "usage manifest")
+    return f"usage-{corpus}-{arm}-{variant}-{mode}.json"
+
+
+def query_complete_name(arm, variant, mode):
+    """Return query-complete-<arm>-<variant>-<mode>.json for one query run."""
+    _require_scoped(arm, "arm", "query-complete marker")
+    _require_scoped(variant, "variant", "query-complete marker")
+    _require_scoped(mode, "mode", "query-complete marker")
+    return f"query-complete-{arm}-{variant}-{mode}.json"
+
+
+def extract_complete_name(variant):
+    """Return extract-complete-<variant>.json for one extract run."""
+    _require_scoped(variant, "variant", "extract-complete marker")
+    return f"extract-complete-{variant}.json"
+
+
+def score_log_name(corpus, arm, variant, mode):
+    """Return score-<corpus>-<arm>-<variant>-<mode>.log for one score run."""
+    _require_scoped(corpus, "corpus", "score log")
+    _require_scoped(arm, "arm", "score log")
+    _require_scoped(variant, "variant", "score log")
+    _require_scoped(mode, "mode", "score log")
+    return f"score-{corpus}-{arm}-{variant}-{mode}.log"
+
+
 def legacy_results_dir_for(work, mode):
     """Return the pre-scoping results dir work/results/<mode>."""
     return Path(work) / "results" / mode

@@ -671,7 +671,11 @@ def test_run_queries_usage_manifest_records_gpu_snapshots(tmp_path, monkeypatch)
     snapshots = iter([before, after])
     monkeypatch.setattr(stages, "gpu_snapshot", lambda: next(snapshots))
     stages.run_queries(run_args(tmp_path))
-    usage = json.loads((tmp_path / "manifests/usage-Novel-X-global.json").read_text())
+    usage = json.loads(
+        (
+            tmp_path / "manifests/usage-Novel-X-leiden-leiden-downstream-x-global.json"
+        ).read_text()
+    )
     assert usage["gpu_before"] == before
     assert usage["gpu_after"] == after
 
@@ -681,7 +685,11 @@ def test_run_queries_usage_manifest_omits_missing_gpu_snapshots(tmp_path, monkey
     stub_run(monkeypatch, tmp_path, answers=3)
     monkeypatch.setattr(stages, "gpu_snapshot", lambda: None)
     stages.run_queries(run_args(tmp_path))
-    usage = json.loads((tmp_path / "manifests/usage-Novel-X-global.json").read_text())
+    usage = json.loads(
+        (
+            tmp_path / "manifests/usage-Novel-X-leiden-leiden-downstream-x-global.json"
+        ).read_text()
+    )
     assert "gpu_before" not in usage
     assert "gpu_after" not in usage
 

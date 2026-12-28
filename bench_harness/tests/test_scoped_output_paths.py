@@ -183,3 +183,85 @@ def test_stale_sidecars_scoped_arm_variant_path(tmp_path):
     now = 1_700_000_000.0
     os.utime(sidecar, (now - 7200, now - 7200))
     assert watchdog.stale_sidecars(tmp_path, now_ts=now) == [sidecar]
+
+
+def test_artifact_name_helpers_scoped_and_fail_loud():
+    """Artifact name helpers build arm+variant names and refuse missing scope."""
+    from bench_harness.common.paths import (
+        extract_complete_name,
+        query_complete_name,
+        score_log_name,
+        usage_manifest_name,
+    )
+
+    assert usage_manifest_name(
+        "Novel-X", "leiden", "leiden-downstream-x", "global"
+    ) == ("usage-Novel-X-leiden-leiden-downstream-x-global.json")
+    assert query_complete_name("leiden", "leiden-downstream-x", "global") == (
+        "query-complete-leiden-leiden-downstream-x-global.json"
+    )
+    assert extract_complete_name("extract-qwen35llama-abc123") == (
+        "extract-complete-extract-qwen35llama-abc123.json"
+    )
+    assert score_log_name("Novel-X", "vdstar", "vdstar-y", "local") == (
+        "score-Novel-X-vdstar-vdstar-y-local.log"
+    )
+    with pytest.raises(SystemExit, match="missing corpus"):
+        usage_manifest_name(None, "leiden", "leiden-downstream-x", "global")
+    with pytest.raises(SystemExit, match="missing arm"):
+        usage_manifest_name("Novel-X", None, "leiden-downstream-x", "global")
+    with pytest.raises(SystemExit, match="missing variant"):
+        usage_manifest_name("Novel-X", "leiden", "", "global")
+    with pytest.raises(SystemExit, match="missing mode"):
+        usage_manifest_name("Novel-X", "leiden", "leiden-downstream-x", None)
+    with pytest.raises(SystemExit, match="missing arm"):
+        query_complete_name(None, "leiden-downstream-x", "global")
+    with pytest.raises(SystemExit, match="missing variant"):
+        query_complete_name("leiden", None, "global")
+    with pytest.raises(SystemExit, match="missing mode"):
+        query_complete_name("leiden", "leiden-downstream-x", "")
+    with pytest.raises(SystemExit, match="missing variant"):
+        extract_complete_name(None)
+    with pytest.raises(SystemExit, match="missing arm"):
+        score_log_name("Novel-X", "", "vdstar-y", "local")
+    with pytest.raises(SystemExit, match="missing variant"):
+        score_log_name("Novel-X", "vdstar", None, "local")
+
+
+def test_run_queries_writes_scoped_usage_and_query_complete(tmp_path, monkeypatch):
+    """Query writes usage and query-complete under scoped names only."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    stages.run_queries(run_args(tmp_path))
+    usage_path = (
+        tmp_path / "manifests/usage-Novel-X-leiden-leiden-downstream-x-global.json"
+    )
+    assert usage_path.exists()
+    assert not (tmp_path / "manifests/usage-Novel-X-global.json").exists()
+    marker_path = (
+        tmp_path / "manifests/query-complete-leiden-leiden-downstream-x-global.json"
+    )
+    assert json.loads(marker_path.read_text()) == {
+        "mode": "global",
+        "variant": "leiden-downstream-x",
+    }
+    assert not (tmp_path / "manifests/query-complete-global.json").exists()
+
+
+def test_run_score_writes_scoped_score_log(tmp_path, monkeypatch):
+    """Score writes its log under the corpus, arm, variant, and mode name."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    results = tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.json"
+    results.parent.mkdir(parents=True)
+    results.write_text(json.dumps([{"id": "0"}]))
+    (tmp_path / "logs").mkdir(parents=True)
+
+    def fake_run(cmd, **kwargs):
+        """Return a successful score wrapper exit without scoring."""
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(stages, "_ensure_server", lambda profile: None)
+    monkeypatch.setattr("subprocess.run", fake_run)
+    stages.run_score(score_args(tmp_path))
+    log_path = tmp_path / "logs/score-Novel-X-leiden-leiden-downstream-x-global.log"
+    assert log_path.exists()
+    assert not (tmp_path / "logs/score-Novel-X-global.log").exists()

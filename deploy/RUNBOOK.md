@@ -54,6 +54,21 @@ the downstream query variant (from the query/score job), not the index
 variant. Query and score fail loudly when arm or variant is missing rather
 than writing unscoped outputs.
 
+Every per-run artifact filename is keyed by arm+variant, plus corpus, mode,
+and judge/job where applicable: usage manifests
+`manifests/usage-<corpus>-<arm>-<variant>-<mode>.json`, query-complete
+markers `manifests/query-complete-<arm>-<variant>-<mode>.json`,
+extract-complete markers `manifests/extract-complete-<variant>.json` (the
+extract variant), and score logs
+`logs/score-<corpus>-<arm>-<variant>-<mode>.log`. The exceptions, unchanged
+by design, are append-only runtime logs (worker, job, watchdog, server,
+query, and build logs), content-addressed records (`records/<sha256>.json`,
+queue job files, and stage manifests already keyed by variant), and static
+inputs (`inputs/`, `manifests/corpus.json`, `manifests/questions.json`).
+Legacy marker files remain readable where readers exist (the dashboard
+still globs `manifests/extract-complete*.json` and reads legacy usage and
+marker names); no stage writes a legacy name.
+
 **Rollout gate:** do not pull this change onto a host with score jobs in
 flight. The desktop Leiden campaign drains first; every host pulls only at
 its own deploy gate, with no score job running.

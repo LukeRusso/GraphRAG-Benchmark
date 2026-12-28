@@ -3,12 +3,12 @@
 Storage layout under the work directory:
 
     inputs/<corpus>.txt
-    manifests/{corpus,questions}.json, build_index-<corpus>-<variant>.json, usage-*.json
+    manifests/{corpus,questions}.json, build_index-<corpus>-<variant>.json, usage-<corpus>-<arm>-<variant>-<mode>.json, query-complete-<arm>-<variant>-<mode>.json, extract-complete-<variant>.json
     records/<sha256>.json (append-only; ledger.jsonl is its materialised view)
     indexes/<corpus>/<variant>/{settings.yaml,provenance.json,input/,output/,cache/,metrics/,logs/}
     results/<arm>/<variant>/<mode>/<corpus>.json + <corpus>.sidecar.jsonl
     scores/<judge>/<arm>/<variant>/<mode>/<corpus>/{generation,retrieval,summary,provenance,truncations}.json
-    logs/{build_index,query,score}-<corpus>*.log
+    logs/{build_index,query,score}-<corpus>*.log (score logs are score-<corpus>-<arm>-<variant>-<mode>.log)
 """
 
 from bench_harness.common.ledger import cmd_ledger

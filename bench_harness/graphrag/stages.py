@@ -6,8 +6,11 @@ from bench_harness.common import ledger
 from bench_harness.common.paths import (
     legacy_results_dir_for,
     legacy_score_out_dir_for,
+    query_complete_name,
     results_dir_for,
+    score_log_name,
     score_out_dir_for,
+    usage_manifest_name,
 )
 from bench_harness.graphrag.support import (
     corpus_names,
@@ -346,6 +349,7 @@ def run_queries(args):
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     only = getattr(args, "only", None)
     failed = False
+    marker_variant = None
     for corpus in corpora:
         record, index_dir = index_record_for(args, corpus, profile, arm)
         if record is None:
@@ -369,6 +373,7 @@ def run_queries(args):
                 "refusing unscoped results path"
             )
         results_dir = results_dir_for(args.work, arm, query_variant, args.mode)
+        marker_variant = query_variant
         results_dir.mkdir(parents=True, exist_ok=True)
         results = results_dir / f"{corpus}.json"
         sidecar = results_dir / f"{corpus}.sidecar.jsonl"
@@ -451,7 +456,11 @@ def run_queries(args):
             usage["gpu_before"] = gpu_before
         if gpu_after is not None:
             usage["gpu_after"] = gpu_after
-        manifest_path = args.work / "manifests" / f"usage-{corpus}-{args.mode}.json"
+        manifest_path = (
+            args.work
+            / "manifests"
+            / usage_manifest_name(corpus, arm, query_variant, args.mode)
+        )
         write_json(manifest_path, usage)
         query_entry_id = entry_id_for(
             "query",
@@ -496,6 +505,13 @@ def run_queries(args):
             )
     if failed:
         raise SystemExit(1)
+    if not args.dry_run and marker_variant:
+        write_json(
+            args.work
+            / "manifests"
+            / query_complete_name(arm, marker_variant, args.mode),
+            {"mode": args.mode, "variant": marker_variant},
+        )
 
 
 def run_score(args):
@@ -622,7 +638,9 @@ def run_score(args):
             "--raw-log",
             str(out_dir / "raw_log.jsonl"),
         ]
-        log_path = args.work / "logs" / f"score-{corpus}-{args.mode}.log"
+        log_path = (
+            args.work / "logs" / score_log_name(corpus, arm, query_variant, args.mode)
+        )
         started = time.time()
         with log_path.open("w") as log:
             result = subprocess.run(

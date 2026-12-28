@@ -381,6 +381,10 @@ def test_extract_skip_hit_emits_stage_completed_idempotently(tmp_path, monkeypat
     ]
     assert len(matching) == 1
     assert not (tmp_path / "manifests/extract-complete.json").exists()
+    scoped_marker = json.loads(
+        (tmp_path / "manifests" / f"extract-complete-{variant}.json").read_text()
+    )
+    assert scoped_marker == {"variant": variant}
 
 
 def query_stub(monkeypatch, tmp_path):

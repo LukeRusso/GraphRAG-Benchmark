@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from bench_harness.common.paths import extract_complete_name
 from bench_harness.graphrag.profile_settings import (
     extract_graph_settings,
     index_settings,
@@ -357,8 +358,10 @@ def run_extract_graph(args):
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     failed = False
+    completed_variant = None
     for corpus in corpora:
         _, variant = extract_settings_for(profile, "metrics", runtime=runtime)
+        completed_variant = variant
         index_dir = args.work / "indexes" / corpus / variant
         manifest_path = (
             args.work / "manifests" / f"extract_graph-{corpus}-{variant}.json"
@@ -434,6 +437,11 @@ def run_extract_graph(args):
             failed = True
     if failed:
         raise SystemExit(1)
+    if not args.dry_run and completed_variant:
+        write_json(
+            args.work / "manifests" / extract_complete_name(completed_variant),
+            {"variant": completed_variant},
+        )
 
 
 def _extract_predecessor(args, corpus):

@@ -149,6 +149,7 @@ def run_args(tmp_path):
         dry_run=False,
         sync_to=None,
         arm="leiden",
+        variant="leiden-downstream-x",
         api_key="test",
         python="python3",
         index_entry_id="entry-index-1",
@@ -203,13 +204,19 @@ def stub_run(monkeypatch, tmp_path, answers):
 def test_run_queries_incomplete_results_retry(tmp_path, monkeypatch):
     """A short results file is preserved and run_queries exits 1 for a retry."""
     stub_run(monkeypatch, tmp_path, answers=1)
-    sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
+    sidecar = (
+        tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.sidecar.jsonl"
+    )
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text("{}\n")
     with pytest.raises(SystemExit) as raised:
         stages.run_queries(run_args(tmp_path))
     assert raised.value.code == 1
-    results = json.loads((tmp_path / "results/global/Novel-X.json").read_text())
+    results = json.loads(
+        (
+            tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.json"
+        ).read_text()
+    )
     assert results == [{"id": "0"}]
     assert not (tmp_path / "manifests/query-complete-global.json").exists()
 
@@ -220,7 +227,11 @@ def test_run_queries_complete_results_pass(tmp_path, monkeypatch):
 
     stub_run(monkeypatch, tmp_path, answers=3)
     stages.run_queries(run_args(tmp_path))
-    results = json.loads((tmp_path / "results/global/Novel-X.json").read_text())
+    results = json.loads(
+        (
+            tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.json"
+        ).read_text()
+    )
     assert len(results) == 3
     assert not (tmp_path / "manifests/query-complete-global.json").exists()
     query_records = [
@@ -236,18 +247,22 @@ def test_run_queries_complete_results_pass(tmp_path, monkeypatch):
 def test_run_queries_sweeps_inconsistent_sidecar(tmp_path, monkeypatch):
     """A sidecar ahead of results is cleared before the runner starts."""
     stub_run(monkeypatch, tmp_path, answers=3)
-    sidecar = tmp_path / "results/global/Novel-X.sidecar.jsonl"
+    sidecar = (
+        tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.sidecar.jsonl"
+    )
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text(json.dumps({"id": "0"}) + "\n" + json.dumps({"id": "1"}) + "\n")
     stages.run_queries(run_args(tmp_path))
-    seen = (tmp_path / "results/global/Novel-X.sidecar.seen").read_text()
+    seen = (
+        tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.sidecar.seen"
+    ).read_text()
     assert seen == "False"
 
 
 def test_run_queries_clears_complete_sidecar_and_results(tmp_path, monkeypatch):
     """Matching sidecar and results counts are cleared for a fresh rerun."""
     stub_run(monkeypatch, tmp_path, answers=3)
-    results_dir = tmp_path / "results/global"
+    results_dir = tmp_path / "results/leiden/leiden-downstream-x/global"
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / "Novel-X.json").write_text(
         json.dumps([{"id": str(i)} for i in range(3)])
@@ -263,7 +278,7 @@ def test_run_queries_clears_complete_sidecar_and_results(tmp_path, monkeypatch):
 
 def seed_sidecar_rows(work, rows, mtime=None):
     """Write sidecar rows for Novel-X global and return the sidecar path."""
-    sidecar = work / "results/global/Novel-X.sidecar.jsonl"
+    sidecar = work / "results/leiden/leiden-downstream-x/global/Novel-X.sidecar.jsonl"
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     sidecar.write_text("".join(json.dumps(row) + "\n" for row in rows))
     if mtime is not None:
@@ -273,7 +288,7 @@ def seed_sidecar_rows(work, rows, mtime=None):
 
 def seed_results_rows(work, ids):
     """Write results rows for Novel-X global."""
-    results = work / "results/global/Novel-X.json"
+    results = work / "results/leiden/leiden-downstream-x/global/Novel-X.json"
     results.parent.mkdir(parents=True, exist_ok=True)
     results.write_text(json.dumps([{"id": row_id} for row_id in ids]))
     return results
@@ -299,7 +314,9 @@ def seed_query_job(work, created=None, params=None):
 
 def sidecar_seen(work):
     """Return whether the fake runner saw a sidecar at run start."""
-    return (work / "results/global/Novel-X.sidecar.seen").read_text()
+    return (
+        work / "results/leiden/leiden-downstream-x/global/Novel-X.sidecar.seen"
+    ).read_text()
 
 
 def test_run_queries_preserves_stamped_matching_sidecar(tmp_path, monkeypatch):
@@ -359,7 +376,9 @@ def test_run_queries_differing_counts_preserve_sidecar_only(tmp_path, monkeypatc
     seed_results_rows(tmp_path, ["0", "1", "2"])
     stages.run_queries(run_args(tmp_path))
     assert sidecar_seen(tmp_path) == "True"
-    seen = (tmp_path / "results/global/Novel-X.results_seen").read_text()
+    seen = (
+        tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.results_seen"
+    ).read_text()
     assert seen == "False"
 
 
@@ -370,7 +389,9 @@ def test_run_queries_preserves_equal_partial_sidecar(tmp_path, monkeypatch):
     seed_results_rows(tmp_path, ["0", "1"])
     stages.run_queries(run_args(tmp_path))
     assert sidecar_seen(tmp_path) == "True"
-    seen = (tmp_path / "results/global/Novel-X.results_seen").read_text()
+    seen = (
+        tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.results_seen"
+    ).read_text()
     assert seen == "False"
 
 
@@ -379,7 +400,9 @@ def test_run_queries_clears_results_without_sidecar(tmp_path, monkeypatch):
     stub_run(monkeypatch, tmp_path, answers=3)
     seed_results_rows(tmp_path, ["0"])
     stages.run_queries(run_args(tmp_path))
-    seen = (tmp_path / "results/global/Novel-X.results_seen").read_text()
+    seen = (
+        tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.results_seen"
+    ).read_text()
     assert seen == "False"
 
 
@@ -387,7 +410,11 @@ def test_run_queries_passes_index_entry_id_to_runner(tmp_path, monkeypatch):
     """The runner command carries the resolved index entry id."""
     stub_run(monkeypatch, tmp_path, answers=3)
     stages.run_queries(run_args(tmp_path))
-    cmd = json.loads((tmp_path / "results/global/Novel-X.sidecar.cmd").read_text())
+    cmd = json.loads(
+        (
+            tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.sidecar.cmd"
+        ).read_text()
+    )
     assert cmd[cmd.index("--index-entry-id") + 1] == "entry-index-1"
 
 
@@ -410,7 +437,9 @@ def test_run_queries_runner_failure_preserves_outputs(tmp_path, monkeypatch):
         stages.run_queries(run_args(tmp_path))
     assert raised.value.code == 1
     assert sidecar.exists()
-    assert (tmp_path / "results/global/Novel-X.json").exists()
+    assert (
+        tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.json"
+    ).exists()
 
 
 def test_run_queries_appends_query_log(tmp_path, monkeypatch):
@@ -500,11 +529,21 @@ def test_smoke_manifest_exit_reads_exit_field(tmp_path):
 
 def test_smoke_verify_run_count_mismatch(tmp_path):
     """verify_run rejects short results and missing files."""
-    results = tmp_path / "results/local/Novel-X.json"
+    results = tmp_path / "results/leiden/leiden-downstream-x/local/Novel-X.json"
     results.parent.mkdir(parents=True)
     results.write_text(json.dumps([{"id": "0"}]))
-    assert smoke.verify_run(tmp_path, "Novel-X", expected=3) is False
-    assert smoke.verify_run(tmp_path, "Novel-X", expected=1) is True
+    assert (
+        smoke.verify_run(
+            tmp_path, "Novel-X", expected=3, arm="leiden", variant="leiden-downstream-x"
+        )
+        is False
+    )
+    assert (
+        smoke.verify_run(
+            tmp_path, "Novel-X", expected=1, arm="leiden", variant="leiden-downstream-x"
+        )
+        is True
+    )
     assert (
         smoke.verify_run(
             tmp_path, "Novel-X", results_path=tmp_path / "missing.json", expected=1
@@ -535,11 +574,24 @@ def test_smoke_verify_extract_arm_and_score_paths(tmp_path):
     assert smoke.verify_arm(tmp_path, index_dir=extract_dir) is False
     (extract_dir / "output" / "community_reports.parquet").write_bytes(b"")
     assert smoke.verify_arm(tmp_path, index_dir=extract_dir) is True
-    summary = tmp_path / "scores/vllm-qwen34b/local/Novel-X/summary.json"
-    assert smoke.verify_score(tmp_path, "Novel-X") is False
+    summary = (
+        tmp_path
+        / "scores/vllm-qwen34b/leiden/leiden-downstream-x/local/Novel-X/summary.json"
+    )
+    assert (
+        smoke.verify_score(
+            tmp_path, "Novel-X", arm="leiden", variant="leiden-downstream-x"
+        )
+        is False
+    )
     summary.parent.mkdir(parents=True)
     summary.write_text("{}")
-    assert smoke.verify_score(tmp_path, "Novel-X") is True
+    assert (
+        smoke.verify_score(
+            tmp_path, "Novel-X", arm="leiden", variant="leiden-downstream-x"
+        )
+        is True
+    )
 
 
 def stub_gpu_run(monkeypatch, result=None, error=None):

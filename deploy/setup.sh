@@ -58,7 +58,7 @@ for dir in \
   "$WORK/queue/pending" "$WORK/queue/running" "$WORK/queue/done" \
   "$WORK/queue/failed" "$WORK/queue/cancelled" \
   "$WORK/inputs" "$WORK/manifests" "$WORK/indexes" "$WORK/records" \
-  "$WORK/results/local" "$WORK/results/global" "$WORK/scores" \
+  "$WORK/results" "$WORK/scores" \
   "$WORK/logs" "$BENCH_WORK/logs"; do
   run mkdir -p "$dir"
 done

@@ -6,8 +6,8 @@ Storage layout under the work directory:
     manifests/{corpus,questions}.json, build_index-<corpus>-<variant>.json, usage-*.json
     records/<sha256>.json (append-only; ledger.jsonl is its materialised view)
     indexes/<corpus>/<variant>/{settings.yaml,provenance.json,input/,output/,cache/,metrics/,logs/}
-    results/<mode>/<corpus>.json + <corpus>.sidecar.jsonl
-    scores/<judge>/<mode>/<corpus>/{generation,retrieval,summary,provenance,truncations}.json
+    results/<arm>/<variant>/<mode>/<corpus>.json + <corpus>.sidecar.jsonl
+    scores/<judge>/<arm>/<variant>/<mode>/<corpus>/{generation,retrieval,summary,provenance,truncations}.json
     logs/{build_index,query,score}-<corpus>*.log
 """
 
@@ -62,11 +62,13 @@ def build_parser():
     run_p.add_argument("--concurrency", type=int, default=16)
     run_p.add_argument("--only", default=None)
     run_p.add_argument("--arm", default=None)
+    run_p.add_argument("--variant", default=None)
     score_p = sub.add_parser("score")
     score_p.add_argument(
         "--mode", choices=["local", "global", "basic"], default="local"
     )
     score_p.add_argument("--arm", default=None)
+    score_p.add_argument("--variant", default=None)
     score_p.add_argument("--judge-label", default="vllm-awq7b")
     score_p.add_argument("--judge-mode", default="API")
     score_p.add_argument("--judge-model", default="Qwen/Qwen2.5-7B-Instruct-AWQ")

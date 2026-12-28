@@ -45,6 +45,46 @@ resolve time; the sole derivation site for legacy dirs is
 - Arm variants are minted at arm creation from the extract entry's
   `extract_identity` stamp and recorded in `provenance.json` + records.
 
+## Arm+variant-scoped outputs
+
+New runs write results to `work/results/<arm>/<variant>/<mode>/<corpus>.json`
+(+ `.sidecar.jsonl`) and scores to
+`work/scores/<judge>/<arm>/<variant>/<mode>/<corpus>/`, where `<variant>` is
+the downstream query variant (from the query/score job), not the index
+variant. Query and score fail loudly when arm or variant is missing rather
+than writing unscoped outputs.
+
+**Rollout gate:** do not pull this change onto a host with score jobs in
+flight. The desktop Leiden campaign drains first; every host pulls only at
+its own deploy gate, with no score job running.
+
+Legacy outputs are untouched: the dashboard aggregator still reads
+`results/<mode>/` and `scores/<judge>/<mode>/<corpus>/`, and a legacy
+`summary.json` counts as already scored — the score stage skips it (with
+provenance pointing at the legacy summary) instead of rescoring into the
+new scoped dir. `--force` bypasses the skip. The query stage has no legacy
+sidecar resume; new variant dirs start fresh.
+
+VM migration step on return:
+
+1. Pull bench-harness at the deploy gate (no score jobs in flight).
+2. Per corpus, take its variant from its query records/job ids and move
+   the existing vdstar results and sidecars (sidecars move with their json,
+   preserving resume semantics):
+
+   ```bash
+   mkdir -p work/results/vdstar/<variant>/<mode>
+   mv work/results/<mode>/<corpus>.json \
+      work/results/<mode>/<corpus>.sidecar.jsonl \
+      work/results/vdstar/<variant>/<mode>/
+   ```
+
+3. Queue vdstar scores; legacy summaries skip as already scored.
+
+Desktop crossed-vdstar option after Leiden drains: build the vdstar arm
+from the existing desktop `qwen35llama` extracts, then query and score
+into the arm+variant dirs alongside the legacy Leiden outputs.
+
 ## Pause / stop / resume
 
 1. Disable the timer: `sudo systemctl disable --now bench-watchdog.timer`

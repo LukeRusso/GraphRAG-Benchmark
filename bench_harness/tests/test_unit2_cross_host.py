@@ -432,6 +432,7 @@ def query_args(tmp_path, entry_id):
         dry_run=False,
         sync_to=None,
         arm="leiden",
+        variant="leiden-downstream-x",
         api_key="test",
         python="python3",
         index_entry_id=entry_id,

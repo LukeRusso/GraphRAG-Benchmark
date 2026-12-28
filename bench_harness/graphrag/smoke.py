@@ -72,16 +72,29 @@ def verify_arm_resolved(work, corpus, profile, arm="leiden", runtime=None):
     return verify_arm(work, corpus, index_dir=index_dir)
 
 
-def verify_run(work, corpus=None, bench_root=None, results_path=None, expected=None):
+def verify_run(
+    work,
+    corpus=None,
+    bench_root=None,
+    results_path=None,
+    expected=None,
+    arm=None,
+    variant=None,
+):
     """Return True when local results cover every expected question."""
     import json
     from pathlib import Path
 
-    path = (
-        Path(results_path)
-        if results_path
-        else Path(work) / "results" / "local" / f"{corpus}.json"
-    )
+    if results_path:
+        path = Path(results_path)
+    elif arm and variant:
+        from bench_harness.common.paths import results_dir_for
+
+        path = results_dir_for(work, arm, variant, "local") / f"{corpus}.json"
+    else:
+        from bench_harness.common.paths import legacy_results_dir_for
+
+        path = legacy_results_dir_for(work, "local") / f"{corpus}.json"
     if not path.exists():
         return False
     try:
@@ -97,22 +110,34 @@ def verify_run(work, corpus=None, bench_root=None, results_path=None, expected=N
     return isinstance(rows, list) and len(rows) == expected
 
 
-def verify_score(work, corpus=None, summary_path=None):
+def verify_score(
+    work, corpus=None, summary_path=None, arm=None, variant=None, judge_label=None
+):
     """Return True when the local score summary exists."""
     from pathlib import Path
 
     if summary_path is None and corpus is None:
         return False
-    path = (
-        Path(summary_path)
-        if summary_path
-        else Path(work)
-        / "scores"
-        / "vllm-qwen34b"
-        / "local"
-        / str(corpus)
-        / "summary.json"
-    )
+    if summary_path:
+        path = Path(summary_path)
+    elif arm and variant:
+        from bench_harness.common.paths import score_out_dir_for
+
+        path = (
+            score_out_dir_for(
+                work, judge_label or "vllm-qwen34b", arm, variant, "local", corpus
+            )
+            / "summary.json"
+        )
+    else:
+        from bench_harness.common.paths import legacy_score_out_dir_for
+
+        path = (
+            legacy_score_out_dir_for(
+                work, judge_label or "vllm-qwen34b", "local", corpus
+            )
+            / "summary.json"
+        )
     return path.exists()
 
 
@@ -267,7 +292,7 @@ def main(argv=None):
     runtime = getattr(args, "runtime", None)
     reader_profile = load_profile(args.profile, runtime)
     extract_profile = load_profile(args.extract_profile, runtime)
-    jobs, extract_variant, _arm_variant = build_jobs(
+    jobs, extract_variant, arm_variant = build_jobs(
         args.work, args.corpus, reader_profile, extract_profile, runtime=runtime
     )
     for job in jobs:
@@ -277,8 +302,14 @@ def main(argv=None):
         lambda: verify_arm_resolved(
             args.work, args.corpus, reader_profile, runtime=runtime
         ),
-        lambda: verify_run(args.work, args.corpus, bench_root=args.bench_root),
-        lambda: verify_score(args.work, args.corpus),
+        lambda: verify_run(
+            args.work,
+            args.corpus,
+            bench_root=args.bench_root,
+            arm="leiden",
+            variant=arm_variant,
+        ),
+        lambda: verify_score(args.work, args.corpus, arm="leiden", variant=arm_variant),
     ]
     for job, check in zip(jobs, checks, strict=True):
         if wait_stage(args.work, job, check, args.timeout_minutes * 60) != 0:

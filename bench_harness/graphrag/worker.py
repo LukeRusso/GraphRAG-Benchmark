@@ -259,6 +259,9 @@ def execute_job(args, job):
         ]
         if params.get("arm"):
             cmd += ["--arm", params["arm"]]
+        job_variant = params.get("variant") or job.get("variant")
+        if job_variant:
+            cmd += ["--variant", job_variant]
         timeout_s = _kind_timeout(job["kind"])
     else:
         runtime = getattr(args, "runtime", None) or load_runtime()
@@ -288,6 +291,9 @@ def execute_job(args, job):
         ]
         if params.get("arm"):
             cmd += ["--arm", params["arm"]]
+        job_variant = params.get("variant") or job.get("variant")
+        if job_variant:
+            cmd += ["--variant", job_variant]
         timeout_s = _kind_timeout(job["kind"])
     log_path = args.work / "logs" / f"job-{job['id']}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)

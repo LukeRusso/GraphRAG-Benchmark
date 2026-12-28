@@ -3,6 +3,12 @@
 from pathlib import Path
 
 from bench_harness.common import ledger
+from bench_harness.common.paths import (
+    legacy_results_dir_for,
+    legacy_score_out_dir_for,
+    results_dir_for,
+    score_out_dir_for,
+)
 from bench_harness.graphrag.support import (
     corpus_names,
     gpu_snapshot,
@@ -191,6 +197,43 @@ def _job_for_args(args):
         return None
 
 
+def _job_variant(job, corpus=None):
+    """Return the downstream variant carried by a job for one corpus, or None."""
+    if not job:
+        return None
+    if corpus is not None and job.get("corpus") and job.get("corpus") != corpus:
+        return None
+    params = job.get("params") if isinstance(job.get("params"), dict) else {}
+    return job.get("variant") or params.get("variant") or None
+
+
+def _downstream_query_variant(args, job, corpus):
+    """Return the downstream query variant from args or the query job, or None."""
+    return getattr(args, "variant", None) or _job_variant(job, corpus)
+
+
+def _query_record_downstream_variant(work, query_entry_id, corpus):
+    """Return the downstream variant stamped on a query record, or None."""
+    if not query_entry_id:
+        return None
+    record = ledger.lookup_entry(work, query_entry_id)
+    if record is None or record.get("corpus") not in (None, corpus):
+        return None
+    detail = record.get("detail") if isinstance(record.get("detail"), dict) else {}
+    return detail.get("query_variant") or None
+
+
+def _existing_score_summary(out_dir, legacy_out_dir, force):
+    """Return the existing summary path that skips scoring, or None."""
+    if force:
+        return None
+    summary = out_dir / "summary.json"
+    if summary.exists():
+        return summary
+    legacy_summary = legacy_out_dir / "summary.json"
+    return legacy_summary if legacy_summary.exists() else None
+
+
 def _job_created_ts(job):
     """Return a job created timestamp as epoch seconds, or None."""
     import datetime
@@ -298,8 +341,7 @@ def run_queries(args):
     profile = load_profile(args.profile, runtime)
     arm = getattr(args, "arm", None)
     env = {**os.environ, "GRAPHRAG_API_KEY": args.api_key}
-    results_dir = args.work / "results" / args.mode
-    results_dir.mkdir(parents=True, exist_ok=True)
+    query_job = _job_for_args(args)
     (args.work / "logs").mkdir(parents=True, exist_ok=True)
     corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
     only = getattr(args, "only", None)
@@ -311,12 +353,23 @@ def run_queries(args):
             if only and corpus == only:
                 failed = True
             continue
-        variant = record.get("variant") or index_dir.name
+        index_variant = record.get("variant") or (
+            index_dir.name if index_dir is not None else ""
+        )
         if not is_indexed(index_dir):
-            print(f"skip unindexed {corpus} ({variant})")
+            print(f"skip unindexed {corpus} ({index_variant})")
             if only and corpus == only:
                 failed = True
             continue
+        query_variant = _downstream_query_variant(args, query_job, corpus)
+        if not query_variant:
+            raise SystemExit(
+                f"missing downstream query variant for {corpus}: "
+                "pass --variant or run via its query job; "
+                "refusing unscoped results path"
+            )
+        results_dir = results_dir_for(args.work, arm, query_variant, args.mode)
+        results_dir.mkdir(parents=True, exist_ok=True)
         results = results_dir / f"{corpus}.json"
         sidecar = results_dir / f"{corpus}.sidecar.jsonl"
         print(f"run {args.mode} {corpus} dry_run={args.dry_run}")
@@ -385,7 +438,7 @@ def run_queries(args):
         usage = {
             "corpus": corpus,
             "mode": args.mode,
-            "variant": variant,
+            "variant": index_variant,
             "exit": returncode,
             "elapsed_s": round(time.time() - started),
             "prometheus": diff(before, backend.snapshot()),
@@ -407,7 +460,7 @@ def run_queries(args):
             _profile_name(profile),
             record.get("settings_sha256"),
             record.get("extract_identity"),
-            f"{variant}-{args.mode}",
+            f"{index_variant}-{args.mode}",
         )
         emit_stage_completed(
             args.work,
@@ -418,7 +471,7 @@ def run_queries(args):
                 corpus,
                 arm,
                 profile,
-                variant,
+                index_variant,
                 results,
                 query_entry_id,
                 record.get("settings_sha256"),
@@ -427,7 +480,10 @@ def run_queries(args):
                 mode=args.mode,
                 exit_code=returncode,
                 elapsed_s=usage["elapsed_s"],
-                detail={"index_entry_id": record.get("entry_id")},
+                detail={
+                    "index_entry_id": record.get("entry_id"),
+                    "query_variant": query_variant,
+                },
             ),
         )
         print(f"ran {corpus} exit={returncode} elapsed={usage['elapsed_s']}s")
@@ -452,22 +508,50 @@ def run_score(args):
     profile = load_profile(args.profile, runtime)
     arm = getattr(args, "arm", None)
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "LLM_API_KEY": args.api_key}
-    results_dir = args.work / "results" / args.mode
     scored = False
     failures = []
-    for results in sorted(results_dir.glob("*.json")):
-        corpus = results.stem
-        if getattr(args, "only", None) and corpus != args.only:
-            continue
+    score_job = _job_for_args(args)
+    warned_index_fallback = False
+    corpora = [args.only] if getattr(args, "only", None) else corpus_names(args.work)
+    for corpus in corpora:
         record, index_dir = index_record_for(args, corpus, profile, arm)
         if record is None:
             print(f"skip unindexed {corpus}")
             continue
-        variant = record.get("variant") or index_dir.name
+        index_variant = record.get("variant") or (
+            index_dir.name if index_dir is not None else ""
+        )
         if not is_indexed(index_dir):
-            print(f"skip unindexed {corpus} ({variant})")
+            print(f"skip unindexed {corpus} ({index_variant})")
             continue
-        out_dir = args.work / "scores" / args.judge_label / args.mode / corpus
+        query_variant = (
+            getattr(args, "variant", None)
+            or _job_variant(score_job, corpus)
+            or _query_record_downstream_variant(
+                args.work, getattr(args, "query_entry_id", None), corpus
+            )
+        )
+        if not query_variant:
+            query_variant = index_variant
+            if not warned_index_fallback:
+                print(
+                    f"warning: no downstream query variant for score of {corpus}; "
+                    f"falling back to index variant {index_variant}",
+                    flush=True,
+                )
+                warned_index_fallback = True
+        results = results_dir_for(args.work, arm, query_variant, args.mode) / (
+            f"{corpus}.json"
+        )
+        if not results.exists():
+            print(f"skip missing results {corpus} ({results})")
+            continue
+        out_dir = score_out_dir_for(
+            args.work, args.judge_label, arm, query_variant, args.mode, corpus
+        )
+        legacy_out_dir = legacy_score_out_dir_for(
+            args.work, args.judge_label, args.mode, corpus
+        )
         score_entry_id = entry_id_for(
             "score",
             corpus,
@@ -475,13 +559,15 @@ def run_score(args):
             _profile_name(profile),
             record.get("settings_sha256"),
             record.get("extract_identity"),
-            f"{variant}-{args.mode}-score",
+            f"{index_variant}-{args.mode}-score",
         )
         detail = {
             "index_entry_id": record.get("entry_id"),
             "query_entry_id": getattr(args, "query_entry_id", None),
+            "query_variant": query_variant,
         }
-        if (out_dir / "summary.json").exists() and not args.force:
+        existing_summary = _existing_score_summary(out_dir, legacy_out_dir, args.force)
+        if existing_summary is not None:
             print(f"skip scored {corpus}")
             emit_stage_completed(
                 args.work,
@@ -492,12 +578,12 @@ def run_score(args):
                     corpus,
                     arm,
                     profile,
-                    variant,
-                    out_dir / "summary.json",
+                    index_variant,
+                    existing_summary,
                     score_entry_id,
                     record.get("settings_sha256"),
                     record.get("extract_identity"),
-                    out_dir / "summary.json",
+                    existing_summary,
                     mode=args.mode,
                     exit_code=0,
                     elapsed_s=0,
@@ -563,7 +649,7 @@ def run_score(args):
                 corpus,
                 arm,
                 profile,
-                variant,
+                index_variant,
                 out_dir,
                 score_entry_id,
                 record.get("settings_sha256"),
@@ -652,12 +738,15 @@ def cmd_status(args):
         )
         counts = {}
         for mode in ("local", "global"):
-            sidecar = args.work / "results" / mode / f"{corpus}.sidecar.jsonl"
+            sidecar = legacy_results_dir_for(args.work, mode) / (
+                f"{corpus}.sidecar.jsonl"
+            )
             counts[mode] = (
                 len(sidecar.read_text().splitlines()) if sidecar.exists() else 0
             )
         scored = (
-            args.work / "scores" / args.judge_label / "local" / corpus / "summary.json"
+            legacy_score_out_dir_for(args.work, args.judge_label, "local", corpus)
+            / "summary.json"
         ).exists()
         print(
             f"{corpus:14s} index={indexed:8s} local={counts['local']:5d} global={counts['global']:5d} scored_local={scored}"

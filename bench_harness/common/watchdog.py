@@ -452,10 +452,19 @@ def _started_ts(value):
 
 def _sidecar_path(work, job):
     """Return the sidecar path for one query job."""
-    from pathlib import Path
+    params = job.get("params", {}) if isinstance(job.get("params"), dict) else {}
+    mode = params.get("mode", "local")
+    arm = params.get("arm")
+    variant = params.get("variant") or job.get("variant")
+    if arm and variant:
+        from bench_harness.common.paths import results_dir_for
 
-    mode = job.get("params", {}).get("mode", "local")
-    return Path(work) / "results" / mode / f"{job['corpus']}.sidecar.jsonl"
+        return results_dir_for(work, arm, variant, mode) / (
+            f"{job['corpus']}.sidecar.jsonl"
+        )
+    from bench_harness.common.paths import legacy_results_dir_for
+
+    return legacy_results_dir_for(work, mode) / f"{job['corpus']}.sidecar.jsonl"
 
 
 def _stale_age(work, job, now):

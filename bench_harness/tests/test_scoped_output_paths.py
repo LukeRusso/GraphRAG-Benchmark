@@ -7,6 +7,7 @@ import pytest
 from test_orchestrate_stages import run_args, stub_run
 
 from bench_harness.graphrag import stages
+from bench_harness.graphrag.support import sha256_file
 
 
 def test_paths_helpers_scoped_and_fail_loud(tmp_path):
@@ -80,20 +81,134 @@ def test_run_queries_sweep_leaves_other_variant_and_arm_pairs(tmp_path, monkeypa
     )
 
 
-def test_existing_score_summary_honours_legacy(tmp_path):
-    """The skip decision prefers a new summary, then honours a legacy one."""
+def legacy_score_fixture(tmp_path, provenance):
+    """Return score dirs, results path, and legacy summary for skip tests."""
     new_dir = tmp_path / "scores/judge/leiden/leiden-downstream-x/global/Novel-X"
     legacy_dir = tmp_path / "scores/judge/global/Novel-X"
-    assert stages._existing_score_summary(new_dir, legacy_dir, False) is None
+    results_path = tmp_path / "results.json"
+    results_path.write_text(json.dumps([{"id": "0"}]))
     legacy_summary = legacy_dir / "summary.json"
     legacy_summary.parent.mkdir(parents=True)
     legacy_summary.write_text("{}")
-    assert stages._existing_score_summary(new_dir, legacy_dir, False) == legacy_summary
+    if provenance is not None:
+        provenance_text = (
+            provenance if isinstance(provenance, str) else json.dumps(provenance)
+        )
+        (legacy_dir / "provenance.json").write_text(provenance_text)
+    return new_dir, legacy_dir, results_path, legacy_summary
+
+
+def test_existing_score_summary_honours_legacy(tmp_path):
+    """The skip decision prefers a new summary, then honours a legacy one."""
+    results_path = tmp_path / "results.json"
+    results_path.write_text(json.dumps([{"id": "0"}]))
+    new_dir = tmp_path / "scores/judge/leiden/leiden-downstream-x/global/Novel-X"
+    legacy_dir = tmp_path / "scores/judge/global/Novel-X"
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, False, results_path) is None
+    )
+    legacy_summary = legacy_dir / "summary.json"
+    legacy_summary.parent.mkdir(parents=True)
+    legacy_summary.write_text("{}")
+    (legacy_dir / "provenance.json").write_text(
+        json.dumps({"results_sha256": sha256_file(results_path)})
+    )
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, False, results_path)
+        == legacy_summary
+    )
     new_summary = new_dir / "summary.json"
     new_summary.parent.mkdir(parents=True)
     new_summary.write_text("{}")
-    assert stages._existing_score_summary(new_dir, legacy_dir, False) == new_summary
-    assert stages._existing_score_summary(new_dir, legacy_dir, True) is None
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, False, results_path)
+        == new_summary
+    )
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, True, results_path) is None
+    )
+
+
+def test_existing_score_summary_legacy_without_provenance_returns_none(tmp_path):
+    """A legacy summary without provenance does not skip scoring."""
+    new_dir, legacy_dir, results_path, _legacy_summary = legacy_score_fixture(
+        tmp_path, None
+    )
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, False, results_path) is None
+    )
+
+
+def test_existing_score_summary_legacy_mismatched_results_sha_returns_none(tmp_path):
+    """A legacy summary for other results does not skip the new arm."""
+    new_dir, legacy_dir, results_path, _legacy_summary = legacy_score_fixture(
+        tmp_path, {"results_sha256": "0" * 64}
+    )
+    assert sha256_file(results_path) != "0" * 64
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, False, results_path) is None
+    )
+
+
+def test_existing_score_summary_legacy_corrupt_provenance_returns_none(tmp_path):
+    """A legacy summary with corrupt provenance does not skip scoring."""
+    new_dir, legacy_dir, results_path, _legacy_summary = legacy_score_fixture(
+        tmp_path, "not json"
+    )
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, False, results_path) is None
+    )
+
+
+def test_existing_score_summary_legacy_accepts_results_sha_fallback(tmp_path):
+    """A legacy summary with the fallback provenance key can skip scoring."""
+    new_dir, legacy_dir, results_path, legacy_summary = legacy_score_fixture(
+        tmp_path, None
+    )
+    (legacy_dir / "provenance.json").write_text(
+        json.dumps({"results_sha": sha256_file(results_path)})
+    )
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, False, results_path)
+        == legacy_summary
+    )
+
+
+def test_existing_score_summary_new_summary_skips_regardless_of_legacy(tmp_path):
+    """A new summary skips scoring regardless of legacy provenance."""
+    new_dir, legacy_dir, results_path, _legacy_summary = legacy_score_fixture(
+        tmp_path, {"results_sha256": "0" * 64}
+    )
+    new_summary = new_dir / "summary.json"
+    new_summary.parent.mkdir(parents=True)
+    new_summary.write_text("{}")
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, False, results_path)
+        == new_summary
+    )
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, True, results_path) is None
+    )
+
+
+def test_existing_score_summary_skip_decision_leaves_files_byte_identical(tmp_path):
+    """The skip decision only reads legacy and results fixture files."""
+    new_dir, legacy_dir, results_path, legacy_summary = legacy_score_fixture(
+        tmp_path, None
+    )
+    (legacy_dir / "provenance.json").write_text(
+        json.dumps({"results_sha256": sha256_file(results_path)})
+    )
+    watched_paths = [legacy_summary, legacy_dir / "provenance.json", results_path]
+    hashes_before = {path: sha256_file(path) for path in watched_paths}
+    contents_before = {path: path.read_bytes() for path in watched_paths}
+    assert (
+        stages._existing_score_summary(new_dir, legacy_dir, False, results_path)
+        == legacy_summary
+    )
+    assert {path: sha256_file(path) for path in watched_paths} == hashes_before
+    assert {path: path.read_bytes() for path in watched_paths} == contents_before
+    assert not (new_dir / "summary.json").exists()
 
 
 def score_args(tmp_path):
@@ -139,7 +254,12 @@ def test_run_score_skip_honours_legacy_summary(tmp_path, monkeypatch):
     legacy_summary = tmp_path / "scores/vllm-awq7b/global/Novel-X/summary.json"
     legacy_summary.parent.mkdir(parents=True)
     legacy_summary.write_text("{}")
+    legacy_provenance = legacy_summary.parent / "provenance.json"
+    legacy_provenance.write_text(json.dumps({"results_sha256": sha256_file(results)}))
+    watched_paths = [results, legacy_summary, legacy_provenance]
+    hashes_before = {path: sha256_file(path) for path in watched_paths}
     stages.run_score(score_args(tmp_path))
+    assert {path: sha256_file(path) for path in watched_paths} == hashes_before
     new_summary = (
         tmp_path
         / "scores/vllm-awq7b/leiden/leiden-downstream-x/global/Novel-X/summary.json"
@@ -158,6 +278,56 @@ def test_run_score_skip_honours_legacy_summary(tmp_path, monkeypatch):
     assert score_records[0]["exit_code"] == 0
     assert score_records[0]["elapsed_s"] == 0
     assert score_records[0]["detail"]["query_variant"] == "leiden-downstream-x"
+
+
+def test_run_score_legacy_mismatched_results_sha_scores_new_dir(tmp_path, monkeypatch):
+    """A legacy summary for other results scores into the new scoped dir."""
+    from bench_harness.common import records
+
+    stub_run(monkeypatch, tmp_path, answers=3)
+    results = tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.json"
+    results.parent.mkdir(parents=True)
+    results.write_text(json.dumps([{"id": "0"}]))
+    legacy_summary = tmp_path / "scores/vllm-awq7b/global/Novel-X/summary.json"
+    legacy_summary.parent.mkdir(parents=True)
+    legacy_summary.write_text("{}")
+    legacy_provenance = legacy_summary.parent / "provenance.json"
+    legacy_provenance.write_text(json.dumps({"results_sha256": "0" * 64}))
+    watched_paths = [results, legacy_summary, legacy_provenance]
+    hashes_before = {path: sha256_file(path) for path in watched_paths}
+    (tmp_path / "logs").mkdir(parents=True)
+    invoked_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        """Record the wrapper call and write a new scoped summary."""
+        invoked_cmds.append(cmd)
+        out_dir = Path(cmd[cmd.index("--out-dir") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "summary.json").write_text("{}")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(stages, "_ensure_server", lambda profile: None)
+    monkeypatch.setattr("subprocess.run", fake_run)
+    stages.run_score(score_args(tmp_path))
+    assert len(invoked_cmds) == 1
+    assert {path: sha256_file(path) for path in watched_paths} == hashes_before
+    new_summary = (
+        tmp_path
+        / "scores/vllm-awq7b/leiden/leiden-downstream-x/global/Novel-X/summary.json"
+    )
+    assert new_summary.exists()
+    score_records = [
+        record
+        for record in records.read_records(tmp_path)
+        if record.get("kind") == "score" and record.get("action") == "stage_completed"
+    ]
+    assert len(score_records) == 1
+    assert score_records[0]["manifest_path"] == (
+        "scores/vllm-awq7b/leiden/leiden-downstream-x/global/Novel-X/summary.json"
+    )
+    assert score_records[0]["path"] == (
+        "scores/vllm-awq7b/leiden/leiden-downstream-x/global/Novel-X"
+    )
 
 
 def test_stale_sidecars_scoped_arm_variant_path(tmp_path):

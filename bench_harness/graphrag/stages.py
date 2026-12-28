@@ -226,7 +226,7 @@ def _query_record_downstream_variant(work, query_entry_id, corpus):
     return detail.get("query_variant") or None
 
 
-def _existing_score_summary(out_dir, legacy_out_dir, force):
+def _existing_score_summary(out_dir, legacy_out_dir, force, results_path=None):
     """Return the existing summary path that skips scoring, or None."""
     if force:
         return None
@@ -234,7 +234,24 @@ def _existing_score_summary(out_dir, legacy_out_dir, force):
     if summary.exists():
         return summary
     legacy_summary = legacy_out_dir / "summary.json"
-    return legacy_summary if legacy_summary.exists() else None
+    if not legacy_summary.exists() or results_path is None:
+        return None
+    import json
+
+    try:
+        provenance = json.loads((legacy_out_dir / "provenance.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(provenance, dict):
+        return None
+    recorded_results_sha256 = provenance.get(
+        "results_sha256", provenance.get("results_sha")
+    )
+    if not recorded_results_sha256 or recorded_results_sha256 != sha256_file(
+        results_path
+    ):
+        return None
+    return legacy_summary
 
 
 def _job_created_ts(job):
@@ -582,7 +599,9 @@ def run_score(args):
             "query_entry_id": getattr(args, "query_entry_id", None),
             "query_variant": query_variant,
         }
-        existing_summary = _existing_score_summary(out_dir, legacy_out_dir, args.force)
+        existing_summary = _existing_score_summary(
+            out_dir, legacy_out_dir, args.force, results
+        )
         if existing_summary is not None:
             print(f"skip scored {corpus}")
             emit_stage_completed(

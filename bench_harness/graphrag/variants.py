@@ -390,6 +390,27 @@ def downstream_variant(profile, arm, extract_identity):
     return f"{arm}-{canonical_hash(canonical, extract_identity=extract_identity)}"
 
 
+def query_variant_for(profile, arm, index_variant, questions_sha256):
+    """Return the query variant derived from an index token and a questions sha256."""
+    return downstream_variant(profile, arm, f"{index_variant}|{questions_sha256}")
+
+
+def questions_sha256_for(bench_root, corpus, questions_path=None):
+    """Return the sha256 of the questions file the query stage consumes for one corpus."""
+    if questions_path:
+        path = Path(questions_path)
+    else:
+        from bench_harness.graphrag.support import questions_file
+
+        path = questions_file(Path(bench_root), corpus)
+    if not path.is_file():
+        raise SystemExit(
+            f"missing questions file {path} for {corpus}; "
+            "refusing to mint query variant"
+        )
+    return _identity_file_sha256(path)
+
+
 def downstream_settings_for(
     profile,
     arm,

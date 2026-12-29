@@ -202,12 +202,18 @@ def test_legacy_results_path_resolves_via_downstream_profile(tmp_path):
         BENCH_ROOT / "bench_harness/graphrag/profiles/qwen34b32.yaml",
         args.runtime,
     )
-    expected_variant = variants.downstream_variant(
-        downstream_profile, "vdstar", "legacy-extract-token"
+    expected_variant = variants.query_variant_for(
+        downstream_profile,
+        "vdstar",
+        INDEX_VARIANT,
+        variants.questions_sha256_for(BENCH_ROOT, "Novel-X"),
     )
     enqueue.cmd_enqueue(args)
     score_job = pending_score_job(tmp_path)
     assert score_job["variant"] == expected_variant
+    assert score_job["variant"] != variants.downstream_variant(
+        downstream_profile, "vdstar", "legacy-extract-token"
+    )
     assert score_job["variant"] != recomputed_judge_variant()
 
 

@@ -11,6 +11,8 @@ from bench_harness.graphrag.variants import (
     downstream_variant,
     extract_identity_for_settings,
     extract_settings_for,
+    query_variant_for,
+    questions_sha256_for,
     settings_for,
 )
 
@@ -44,6 +46,43 @@ def _known_query(work, corpus, mode, arm):
         latest.get("variant"),
         detail.get("query_variant"),
     )
+
+
+def _bench_root_for(args, runtime):
+    """Return the bench root carried by args or runtime."""
+    bench_root = getattr(args, "bench_root", None)
+    if bench_root:
+        return Path(bench_root)
+    bench_root = getattr(runtime, "bench_root", None)
+    if bench_root:
+        return Path(bench_root)
+    return Path(__file__).resolve().parents[2]
+
+
+def _questions_sha256_for_enqueue(args, runtime, corpus):
+    """Return the questions sha256 for one corpus at enqueue time."""
+    return questions_sha256_for(
+        _bench_root_for(args, runtime),
+        corpus,
+        getattr(args, "questions_file", None),
+    )
+
+
+def _latest_query_index_record(work, corpus, arm):
+    """Return the latest completed build record for one corpus and arm, or None."""
+    index_kind = "build_communities" if arm else "build_index"
+    found = [
+        record
+        for record in records.read_records(work)
+        if record.get("action") == "stage_completed"
+        and record.get("kind") == index_kind
+        and record.get("corpus") == corpus
+        and record.get("arm") == arm
+        and record.get("exit_code") == 0
+        and record.get("entry_id")
+        and record.get("variant")
+    ]
+    return found[-1] if found else None
 
 
 def _score_variant_for_query(
@@ -85,12 +124,19 @@ def _score_variant_for_query(
         downstream_profile = load_profile(
             bench_root / "bench_harness/graphrag/profiles/qwen34b32.yaml", runtime
         )
-        downstream_extract_token = extract_token
+        index_variant = record_variant
         if index_entry_id:
             index_record = ledger.lookup_entry(work, index_entry_id)
-            if index_record is not None and index_record.get("extract_identity"):
-                downstream_extract_token = index_record["extract_identity"]
-        return downstream_variant(downstream_profile, arm, downstream_extract_token)
+            if index_record is not None and index_record.get("variant"):
+                index_variant = index_record["variant"]
+        if not index_variant:
+            index_variant = extract_token
+        return query_variant_for(
+            downstream_profile,
+            arm,
+            index_variant,
+            questions_sha256_for(bench_root, corpus),
+        )
     return fallback_variant
 
 
@@ -221,6 +267,12 @@ def pipeline_jobs(args, corpora):
                 params={"arm": args.arm, "extract_variant": extract_variant},
             )
             jobs.append(arm_job)
+            query_token = query_variant_for(
+                profile,
+                args.arm,
+                arm_variant,
+                _questions_sha256_for_enqueue(args, runtime, corpus),
+            )
             for mode, run_priority, score_priority in (
                 ("local", 200, 300),
                 ("global", 210, 310),
@@ -229,7 +281,7 @@ def pipeline_jobs(args, corpora):
                     "query",
                     corpus,
                     profile["profile"],
-                    arm_variant,
+                    query_token,
                     depends_on=[arm_job["id"]],
                     priority=run_priority,
                     params={
@@ -244,7 +296,7 @@ def pipeline_jobs(args, corpora):
                         "score",
                         corpus,
                         profile["profile"],
-                        arm_variant,
+                        query_token,
                         depends_on=[run_job["id"]],
                         priority=score_priority,
                         params={
@@ -318,7 +370,6 @@ def cmd_enqueue(args):
         _, variant = settings_for(profile, "metrics", runtime=runtime)
         grouped = job_queue.list_jobs(args.work)
         existing = {job["id"] for jobs in grouped.values() for job in jobs}
-        index_id = make_job("build_index", args.only, profile["profile"], variant)["id"]
         extract_settings = extract_graph_settings(profile, "metrics")
         extract_token = extract_identity_for_settings(extract_settings)
         extract_variant = extract_settings_for(profile, "metrics", runtime=runtime)[1]
@@ -350,13 +401,6 @@ def cmd_enqueue(args):
             extract_token,
             arm_variant or variant,
         )
-        arm_id = make_job(
-            "build_communities",
-            args.only,
-            profile["profile"],
-            arm_variant or variant,
-            params={"arm": arm or ""},
-        )["id"]
         run_params = {"mode": args.mode}
         if arm:
             run_params["arm"] = arm
@@ -403,14 +447,32 @@ def cmd_enqueue(args):
                 )
             ]
         elif args.enqueue_kind == "query":
-            dep_id = arm_id if arm else index_id
+            query_job_variant = arm_variant or variant
+            dep_variant = query_job_variant
+            if arm:
+                index_record = _latest_query_index_record(args.work, args.only, arm)
+                if index_record is not None:
+                    dep_variant = index_record.get("variant") or dep_variant
+                    query_job_variant = query_variant_for(
+                        profile,
+                        arm,
+                        dep_variant,
+                        _questions_sha256_for_enqueue(args, runtime, args.only),
+                    )
+            dep_id = make_job(
+                "build_communities" if arm else "build_index",
+                args.only,
+                profile["profile"],
+                dep_variant,
+                params={"arm": arm or ""},
+            )["id"]
             deps = [dep_id] if dep_id in existing else []
             jobs = [
                 make_job(
                     "query",
                     args.only,
                     profile["profile"],
-                    arm_variant or variant,
+                    query_job_variant,
                     depends_on=deps,
                     priority=args.priority or 200,
                     params={**run_params, "concurrency": args.concurrency},

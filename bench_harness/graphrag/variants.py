@@ -201,12 +201,46 @@ def arm_config_for(profile, arm):
     return {"cluster_graph": {"algorithm": algorithms.get(arm, arm)}}
 
 
+_BENCH_WORK_SEGMENT_RE = re.compile(r"\S*?/bench-work(?=/|\s|$)")
+
+
+def _canonicalise_downstream_string(value):
+    """Replace bench-work path prefixes and URL hosts with plain placeholder tokens.
+
+    A path prefix up to the bench-work segment becomes bench-work and a URL
+    host becomes bind-host, so the downstream variant token does not depend on
+    which machine rendered a profile. Environment placeholders are left alone.
+    """
+    if "${" in value:
+        return value
+    out = _URL_RE.sub(
+        lambda match: f"{match.group(1)}bind-host{match.group(3) or ''}", value
+    )
+    return _BENCH_WORK_SEGMENT_RE.sub("bench-work", out)
+
+
+def _canonicalise_downstream_strings(value):
+    """Return value with every string given downstream canonicalisation."""
+    if isinstance(value, str):
+        return _canonicalise_downstream_string(value)
+    if isinstance(value, dict):
+        return {k: _canonicalise_downstream_strings(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonicalise_downstream_strings(v) for v in value]
+    return value
+
+
 def downstream_variant(profile, arm, extract_identity):
     """Return the Stage-B variant name for an arm and extract identity token."""
     from bench_harness.graphrag.profile_settings import post_extract_settings
 
-    canonical = post_extract_settings(
-        profile, arm_config_for(profile, arm), "extract-placeholder/output", "metrics"
+    canonical = _canonicalise_downstream_strings(
+        post_extract_settings(
+            profile,
+            arm_config_for(profile, arm),
+            "extract-placeholder/output",
+            "metrics",
+        )
     )
     return f"{arm}-{canonical_hash(canonical, extract_identity=extract_identity)}"
 

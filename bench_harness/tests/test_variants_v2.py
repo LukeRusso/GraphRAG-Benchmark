@@ -1,15 +1,17 @@
 """Tests for pattern-canonical variant identity, ledger, and localisation."""
 
+import copy
 import inspect
 import json
 import socket
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
 from bench_harness.common import ledger
-from bench_harness.common.runtime import RuntimeConfig
+from bench_harness.common.runtime import RuntimeConfig, substitute
 from bench_harness.graphrag import smoke, stages, variants, worker
 from bench_harness.graphrag.profile_settings import (
     index_settings,
@@ -148,6 +150,64 @@ def test_downstream_variant_uses_extract_identity_token():
     second = variants.downstream_variant(profile, "leiden", "token-one")
     assert first == second
     assert first.startswith("leiden-")
+
+
+def raw_qwen34b_profile():
+    """Return the raw qwen34b profile dict with placeholder tokens intact."""
+    profile_path = (
+        Path(__file__).resolve().parent.parent / "graphrag/profiles/qwen34b.yaml"
+    )
+    return yaml.safe_load(profile_path.read_text())
+
+
+def test_downstream_variant_raw_profile_token_is_stable():
+    """The raw qwen34b profile keeps its established downstream token."""
+    raw = raw_qwen34b_profile()
+    token = variants.downstream_variant(raw, "vdstar", "extract-qwen35llama-7b598878")
+    assert token == "vdstar-81c6adf7"
+
+
+def test_downstream_variant_substituted_profiles_mint_identical_tokens():
+    """Runtime-substituted profiles from two hosts mint one downstream token."""
+    raw = raw_qwen34b_profile()
+    laptop_work = "/home/luke/git/masters/GraphRAG-Benchmark/bench-work"
+    desktop_work = "/home/desktop/bench-work"
+    laptop = substitute(
+        copy.deepcopy(raw),
+        fake_runtime(
+            bind_host="127.0.0.1",
+            bench_work=laptop_work,
+            work=f"{laptop_work}/work",
+            bench_root=f"{laptop_work}/third_party/GraphRAG-Benchmark",
+        ),
+    )
+    desktop = substitute(
+        copy.deepcopy(raw),
+        fake_runtime(
+            bind_host="192.168.44.2",
+            bench_work=desktop_work,
+            work=f"{desktop_work}/work",
+            bench_root=f"{desktop_work}/third_party/GraphRAG-Benchmark",
+        ),
+    )
+    token = "extract-qwen35llama-7b598878"
+    assert variants.downstream_variant(
+        laptop, "vdstar", token
+    ) == variants.downstream_variant(desktop, "vdstar", token)
+
+
+def test_downstream_variant_changed_setting_changes_token():
+    """A genuinely changed reader temperature remints the downstream token."""
+    raw = raw_qwen34b_profile()
+    runtime = fake_runtime(bind_host="127.0.0.1", bench_work="/home/luke/bench-work")
+    profile = substitute(copy.deepcopy(raw), runtime)
+    changed_raw = copy.deepcopy(raw)
+    changed_raw["roles"]["reader"]["temperature"] = 0.9
+    changed = substitute(changed_raw, runtime)
+    token = "extract-qwen35llama-7b598878"
+    assert variants.downstream_variant(
+        profile, "vdstar", token
+    ) != variants.downstream_variant(changed, "vdstar", token)
 
 
 def test_extract_identity_for_settings_is_full_pattern_hash(tmp_path):

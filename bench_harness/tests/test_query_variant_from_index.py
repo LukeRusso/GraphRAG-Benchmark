@@ -80,11 +80,12 @@ def enqueue_environment(tmp_path):
     return profile_path, runtime, bench_root, novel_questions
 
 
-def single_query_args(tmp_path, profile_path, runtime, bench_root):
+def single_query_args(tmp_path, profile_path, runtime, bench_root, index_entry_id=None):
     """Return single-query enqueue arguments for Novel-X vdstar local."""
     return SimpleNamespace(
         work=tmp_path,
         bench_root=bench_root,
+        index_entry_id=index_entry_id,
         enqueue_kind="query",
         only="Novel-X",
         profile=profile_path,
@@ -254,14 +255,96 @@ def test_single_query_enqueue_derives_token_from_index_record(tmp_path):
     assert pending_query_job(tmp_path)["variant"] == expected
 
 
-def test_single_query_enqueue_without_index_record_keeps_recompute(tmp_path):
-    """Without an index record the single query job keeps the recomputed variant."""
+def test_single_query_enqueue_without_index_record_fails_loud(tmp_path):
+    """Without a completed build record an arm query enqueue refuses to guess."""
     profile_path, runtime, bench_root, _novel = enqueue_environment(tmp_path)
     args = single_query_args(tmp_path, profile_path, runtime, bench_root)
+    with pytest.raises(SystemExit) as raised:
+        enqueue.cmd_enqueue(args)
+    message = str(raised.value.code)
+    assert "Novel-X" in message
+    assert "build first or use pipeline enqueue" in message
+    assert pending_query_job_count(tmp_path) == 0
+
+
+def pending_query_job_count(work):
+    """Return the number of pending query jobs enqueued under work."""
+    return len(
+        [job for job in job_queue.list_jobs(work)["pending"] if job["kind"] == "query"]
+    )
+
+
+def test_single_query_enqueue_preset_index_entry_wins(tmp_path):
+    """A preset index entry id is copied to params and mints its U2 token."""
+    profile_path, runtime, bench_root, novel_questions = enqueue_environment(tmp_path)
+    seed_build_record(tmp_path)
+    seed_build_record(tmp_path, entry_id="entry-index-2", variant="vdstar-99999999")
+    args = single_query_args(
+        tmp_path,
+        profile_path,
+        runtime,
+        bench_root,
+        index_entry_id="entry-index-2",
+    )
     enqueue.cmd_enqueue(args)
     loaded = load_profile(profile_path, runtime)
-    extract_token = variants.extract_identity_for_settings(
-        extract_graph_settings(loaded, "metrics")
+    questions_sha256 = hashlib.sha256(novel_questions.read_bytes()).hexdigest()
+    expected = variants.query_variant_for(
+        loaded, "vdstar", "vdstar-99999999", questions_sha256
     )
-    expected = variants.downstream_variant(loaded, "vdstar", extract_token)
-    assert pending_query_job(tmp_path)["variant"] == expected
+    job = pending_query_job(tmp_path)
+    assert job["variant"] == expected
+    assert job["params"]["index_entry_id"] == "entry-index-2"
+    assert job["params"]["input_entry_id"] == "entry-index-2"
+
+
+def test_single_query_enqueue_preset_missing_entry_fails_loud(tmp_path):
+    """A preset index entry id absent from the ledger refuses the enqueue."""
+    profile_path, runtime, bench_root, _novel = enqueue_environment(tmp_path)
+    seed_build_record(tmp_path)
+    args = single_query_args(
+        tmp_path,
+        profile_path,
+        runtime,
+        bench_root,
+        index_entry_id="entry-missing",
+    )
+    with pytest.raises(SystemExit) as raised:
+        enqueue.cmd_enqueue(args)
+    assert "entry-missing" in str(raised.value.code)
+
+
+def test_single_query_enqueue_ambiguous_index_records_fail_loud(tmp_path):
+    """Two distinct completed builds without a pin refuse the enqueue."""
+    profile_path, runtime, bench_root, _novel = enqueue_environment(tmp_path)
+    seed_build_record(tmp_path)
+    seed_build_record(tmp_path, entry_id="entry-index-2", variant="vdstar-99999999")
+    args = single_query_args(tmp_path, profile_path, runtime, bench_root)
+    with pytest.raises(SystemExit) as raised:
+        enqueue.cmd_enqueue(args)
+    message = str(raised.value.code)
+    assert "entry-index-1" in message
+    assert "entry-index-2" in message
+
+
+def test_single_query_enqueue_depends_on_pinned_build_job(tmp_path):
+    """The query job depends on the build job carrying the pinned variant."""
+    profile_path, runtime, bench_root, _novel = enqueue_environment(tmp_path)
+    seed_build_record(tmp_path)
+    build_job = enqueue.make_job(
+        "build_communities",
+        "Novel-X",
+        "testprof",
+        INDEX_VARIANT,
+        params={"arm": "vdstar"},
+    )
+    assert job_queue.enqueue(tmp_path, build_job) == "created"
+    args = single_query_args(
+        tmp_path,
+        profile_path,
+        runtime,
+        bench_root,
+        index_entry_id="entry-index-1",
+    )
+    enqueue.cmd_enqueue(args)
+    assert pending_query_job(tmp_path)["depends_on"] == [build_job["id"]]

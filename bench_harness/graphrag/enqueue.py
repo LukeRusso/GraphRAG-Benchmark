@@ -68,8 +68,16 @@ def _questions_sha256_for_enqueue(args, runtime, corpus):
     )
 
 
-def _latest_query_index_record(work, corpus, arm):
-    """Return the latest completed build record for one corpus and arm, or None."""
+def _resolve_query_index_record(work, corpus, arm, preset_entry_id=None):
+    """Return the one completed build record a query for corpus and arm must target."""
+    if preset_entry_id:
+        record = ledger.lookup_entry(work, preset_entry_id)
+        if record is None:
+            raise SystemExit(
+                f"preset index entry {preset_entry_id} not found in ledger "
+                f"for {corpus} ({arm}); refusing to guess the index"
+            )
+        return record
     index_kind = "build_communities" if arm else "build_index"
     found = [
         record
@@ -82,7 +90,24 @@ def _latest_query_index_record(work, corpus, arm):
         and record.get("entry_id")
         and record.get("variant")
     ]
-    return found[-1] if found else None
+    distinct = {}
+    for record in found:
+        distinct.setdefault(record["entry_id"], record)
+    if not distinct:
+        raise SystemExit(
+            f"no completed build index for {corpus} ({arm}); "
+            "build first or use pipeline enqueue"
+        )
+    if len(distinct) > 1:
+        listing = ", ".join(
+            f"{entry_id} ({record.get('variant')})"
+            for entry_id, record in distinct.items()
+        )
+        raise SystemExit(
+            f"multiple completed build indexes for {corpus} ({arm}): {listing}; "
+            "pin one with --index-entry-id"
+        )
+    return next(iter(distinct.values()))
 
 
 def _score_variant_for_query(
@@ -450,15 +475,20 @@ def cmd_enqueue(args):
             query_job_variant = arm_variant or variant
             dep_variant = query_job_variant
             if arm:
-                index_record = _latest_query_index_record(args.work, args.only, arm)
-                if index_record is not None:
-                    dep_variant = index_record.get("variant") or dep_variant
-                    query_job_variant = query_variant_for(
-                        profile,
-                        arm,
-                        dep_variant,
-                        _questions_sha256_for_enqueue(args, runtime, args.only),
-                    )
+                index_record = _resolve_query_index_record(
+                    args.work,
+                    args.only,
+                    arm,
+                    getattr(args, "index_entry_id", None),
+                )
+                dep_variant = index_record.get("variant") or dep_variant
+                query_job_variant = query_variant_for(
+                    profile,
+                    arm,
+                    dep_variant,
+                    _questions_sha256_for_enqueue(args, runtime, args.only),
+                )
+                run_params["index_entry_id"] = index_record.get("entry_id")
             dep_id = make_job(
                 "build_communities" if arm else "build_index",
                 args.only,

@@ -450,6 +450,9 @@ def test_extract_skip_hit_emits_stage_completed_idempotently(tmp_path, monkeypat
     manifest_path = tmp_path / "manifests" / f"extract_graph-Novel-X-{variant}.json"
     manifest_path.parent.mkdir(parents=True)
     manifest_path.write_text(json.dumps({"exit": 0, "elapsed_s": 3}))
+    inputs_dir = tmp_path / "inputs"
+    inputs_dir.mkdir()
+    (inputs_dir / "Novel-X.txt").write_text("corpus text")
     args = SimpleNamespace(
         work=tmp_path,
         profile=tmp_path / "profile.yaml",
@@ -465,12 +468,23 @@ def test_extract_skip_hit_emits_stage_completed_idempotently(tmp_path, monkeypat
     extract_settings = extract_graph_settings(profile, str(index_dir / "metrics"))
     token = variants.extract_identity_for_settings(extract_settings)
     stamp = variants.creation_stamp(
-        "extract_graph", "Novel-X", None, profile, extract_settings, token, variant
+        "extract_graph",
+        "Novel-X",
+        None,
+        profile,
+        extract_settings,
+        token,
+        variant,
+        predecessor_entry_ids=[sha256_file(tmp_path / "inputs/Novel-X.txt")],
+        output_base_dir=index_dir,
     )
     record = ledger.lookup_entry(tmp_path, stamp["entry_id"])
+    assert record is not None
     assert record["kind"] == "extract_graph"
     assert record["path"] == f"indexes/Novel-X/{variant}"
     assert record["settings_sha256"] == stamp["settings_sha256"]
+    assert record["output_sha256"] == stamp["output_sha256"]
+    assert record["predecessor_entry_ids"] == stamp["predecessor_entry_ids"]
     assert record["extract_identity"] == token
     assert record["manifest_sha256"] == sha256_file(manifest_path)
     assert record["attempt"] == 1
@@ -563,6 +577,16 @@ def test_query_resolves_index_dir_solely_via_ledger_entry(tmp_path, monkeypatch)
         "a" * 64,
         "b" * 64,
         "custom-dir-local",
+        predecessor_entry_ids=["entry-index-9"],
+        output_sha256=variants.identity_output_sha256_for(
+            "query",
+            tmp_path / "results/leiden/leiden-downstream-x/local/Novel-X.json",
+        ),
+    )
+    assert query_records[0]["predecessor_entry_ids"] == ["entry-index-9"]
+    assert query_records[0]["output_sha256"] == variants.identity_output_sha256_for(
+        "query",
+        tmp_path / "results/leiden/leiden-downstream-x/local/Novel-X.json",
     )
     with pytest.raises(SystemExit) as raised:
         stages.run_queries(query_args(tmp_path, "missing-entry"))

@@ -13,7 +13,6 @@ from bench_harness.graphrag.stages import (
     _args_runtime,
     _ensure_server,
     emit_stage_completed,
-    resolve_entry,
     stage_event,
 )
 from bench_harness.graphrag.support import (
@@ -23,6 +22,8 @@ from bench_harness.graphrag.support import (
     is_indexed,
     load_profile,
     parquet_counts,
+    resolve_entry,
+    sha256_file,
     sync_paths,
     write_json,
 )
@@ -35,6 +36,7 @@ from bench_harness.graphrag.variants import (
     extract_settings_for,
     localise_settings,
     settings_for,
+    stamp_with_outputs,
     write_provenance,
 )
 
@@ -49,6 +51,22 @@ def _provenance_stamp(index_dir):
     except (OSError, ValueError):
         return {}
     return payload if isinstance(payload, dict) else {}
+
+
+def _rewrite_provenance(index_dir, profile, stamp, variant, extract_variant=None):
+    """Rewrite provenance.json for a finalised stamp."""
+    write_provenance(
+        index_dir,
+        profile,
+        stamp.get("arm"),
+        variant,
+        stamp.get("settings_sha256"),
+        extract_identity=stamp.get("extract_identity"),
+        entry_id=stamp.get("entry_id"),
+        extract_variant=extract_variant,
+        output_sha256=stamp.get("output_sha256"),
+        predecessor_entry_ids=stamp.get("predecessor_entry_ids"),
+    )
 
 
 def _emit_build_stage(
@@ -85,6 +103,8 @@ def _emit_build_stage(
             exit_code=exit_code,
             elapsed_s=elapsed_s,
             detail=detail,
+            output_sha256=stamp.get("output_sha256"),
+            predecessor_entry_ids=stamp.get("predecessor_entry_ids"),
         ),
         skip_hit=skip_hit,
     )
@@ -118,9 +138,14 @@ def run_build_index(args):
             index_settings(profile, str(index_dir / "metrics")),
             None,
             variant,
+            predecessor_entry_ids=(
+                [args.input_entry_id] if getattr(args, "input_entry_id", None) else []
+            ),
         )
         if manifest_path.exists() and is_indexed(index_dir):
             print(f"skip indexed {corpus} ({variant})")
+            stamp = stamp_with_outputs(stamp, "build_index", corpus, index_dir)
+            _rewrite_provenance(index_dir, profile, stamp, variant)
             _emit_build_stage(
                 args,
                 profile,
@@ -161,6 +186,7 @@ def run_build_index(args):
             extract_identity=None,
             entry_id=stamp["entry_id"],
             extract_variant=None,
+            predecessor_entry_ids=stamp["predecessor_entry_ids"],
         )
         log_path = args.work / "logs" / f"build_index-{corpus}.log"
         started = time.time()
@@ -206,6 +232,9 @@ def run_build_index(args):
             }
         manifest["counts"] = parquet_counts(index_dir)
         write_json(manifest_path, manifest)
+        if returncode == 0:
+            stamp = stamp_with_outputs(stamp, "build_index", corpus, index_dir)
+            _rewrite_provenance(index_dir, profile, stamp, variant)
         _emit_build_stage(
             args,
             profile,
@@ -317,11 +346,33 @@ def execute_stage(
         manifest["gpu_after"] = gpu_after
     write_json(manifest_path, manifest)
     stamp = _provenance_stamp(index_dir)
-    for field in ("entry_id", "settings_sha256", "extract_identity", "arm"):
+    for field in (
+        "entry_id",
+        "settings_sha256",
+        "extract_identity",
+        "arm",
+        "predecessor_entry_ids",
+    ):
         if (extra or {}).get(field) is not None:
             stamp[field] = extra[field]
     if stamp.get("arm") is None:
         stamp["arm"] = (extra or {}).get("arm") or getattr(args, "arm", None)
+    if returncode == 0 and stamp.get("predecessor_entry_ids") is not None:
+        predecessors = stamp["predecessor_entry_ids"]
+        if stage == "extract_graph":
+            fresh_input_sha256 = sha256_file(index_dir / "input" / f"{corpus}.txt")
+            if fresh_input_sha256 is not None:
+                predecessors = [fresh_input_sha256]
+        stamp = stamp_with_outputs(
+            stamp, stage, corpus, index_dir, predecessor_entry_ids=predecessors
+        )
+        _rewrite_provenance(
+            index_dir,
+            profile,
+            stamp,
+            variant,
+            extract_variant=(extra or {}).get("extract_variant"),
+        )
     _emit_build_stage(
         args,
         profile,
@@ -368,6 +419,7 @@ def run_extract_graph(args):
         )
         extract_settings = extract_graph_settings(profile, str(index_dir / "metrics"))
         extract_identity = extract_identity_for_settings(extract_settings)
+        input_sha256 = sha256_file(args.work / "inputs" / f"{corpus}.txt")
         stamp = creation_stamp(
             "extract_graph",
             corpus,
@@ -376,9 +428,12 @@ def run_extract_graph(args):
             extract_settings,
             extract_identity,
             variant,
+            predecessor_entry_ids=[input_sha256] if input_sha256 else [],
         )
         if manifest_path.exists() and is_extracted(index_dir):
             print(f"skip extracted {corpus} ({variant})")
+            stamp = stamp_with_outputs(stamp, "extract_graph", corpus, index_dir)
+            _rewrite_provenance(index_dir, profile, stamp, variant)
             _emit_build_stage(
                 args,
                 profile,
@@ -414,6 +469,7 @@ def run_extract_graph(args):
             extract_identity=extract_identity,
             entry_id=stamp["entry_id"],
             extract_variant=None,
+            predecessor_entry_ids=stamp["predecessor_entry_ids"],
         )
         if (
             execute_stage(
@@ -430,6 +486,7 @@ def run_extract_graph(args):
                     "entry_id": stamp["entry_id"],
                     "settings_sha256": stamp["settings_sha256"],
                     "extract_identity": extract_identity,
+                    "predecessor_entry_ids": stamp["predecessor_entry_ids"],
                 },
             )
             != 0
@@ -503,10 +560,17 @@ def run_build_communities(args):
             arm_settings,
             extract_identity,
             variant,
+            predecessor_entry_ids=(
+                [record["entry_id"]] if record and record.get("entry_id") else []
+            ),
         )
         localise_settings(index_dir, runtime)
         if manifest_path.exists() and is_indexed(index_dir):
             print(f"skip arm {args.arm} {corpus} ({variant})")
+            stamp = stamp_with_outputs(stamp, "build_communities", corpus, index_dir)
+            _rewrite_provenance(
+                index_dir, profile, stamp, variant, extract_variant=extract_name
+            )
             _emit_build_stage(
                 args,
                 profile,
@@ -544,6 +608,7 @@ def run_build_communities(args):
             extract_identity=extract_identity,
             entry_id=stamp["entry_id"],
             extract_variant=extract_name,
+            predecessor_entry_ids=stamp["predecessor_entry_ids"],
         )
         if (
             execute_stage(
@@ -563,6 +628,7 @@ def run_build_communities(args):
                     "entry_id": stamp["entry_id"],
                     "settings_sha256": stamp["settings_sha256"],
                     "extract_identity": extract_identity,
+                    "predecessor_entry_ids": stamp["predecessor_entry_ids"],
                 },
             )
             != 0

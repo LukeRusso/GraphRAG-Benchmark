@@ -472,7 +472,10 @@ def test_run_build_communities_success_writes_provenance(tmp_path, monkeypatch):
         provenance["settings_sha256"],
         provenance["extract_identity"],
         "leiden-deadbeef",
+        predecessor_entry_ids=["entry-extract-1"],
     )
+    assert provenance["predecessor_entry_ids"] == ["entry-extract-1"]
+    assert provenance["output_sha256"] is None
 
 
 def test_run_timed_returns_exit_code(tmp_path):

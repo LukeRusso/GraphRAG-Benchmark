@@ -136,6 +136,8 @@ def test_provenance_stamp_and_ledger_lookup_match(tmp_path):
         extract_identity=None,
         entry_id=stamp["entry_id"],
         extract_variant=None,
+        output_sha256=stamp["output_sha256"],
+        predecessor_entry_ids=stamp["predecessor_entry_ids"],
     )
     payload = json.loads((index_dir / "provenance.json").read_text())
     assert payload == {
@@ -146,6 +148,8 @@ def test_provenance_stamp_and_ledger_lookup_match(tmp_path):
         "extract_identity": None,
         "entry_id": stamp["entry_id"],
         "extract_variant": None,
+        "output_sha256": stamp["output_sha256"],
+        "predecessor_entry_ids": stamp["predecessor_entry_ids"],
     }
     ledger.append_entry(
         tmp_path,

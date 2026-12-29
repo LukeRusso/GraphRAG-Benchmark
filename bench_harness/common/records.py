@@ -34,6 +34,8 @@ _FIELDS = (
     "manifest_path",
     "manifest_sha256",
     "detail",
+    "output_sha256",
+    "predecessor_entry_ids",
 )
 
 

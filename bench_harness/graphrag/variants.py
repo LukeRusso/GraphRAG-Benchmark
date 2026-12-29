@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import re
+from pathlib import Path
 
 _URL_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)(?:[^/@\s]+@)?([^/:\s]+)(:\d+)?")
 _EXTRACT_PATH_RE = re.compile(
@@ -11,6 +12,20 @@ _EXTRACT_PATH_RE = re.compile(
     r"|^extract-[^/\s]+/?$"
 )
 _METRICS_PATH_RE = re.compile(r"(?:^|/)indexes/[^/\s]+/[^/\s]+/metrics/?$")
+
+IDENTITY_OUTPUTS = {
+    "extract_graph": (
+        "output/entities.parquet",
+        "output/relationships.parquet",
+        "output/text_units.parquet",
+    ),
+    "build_communities": ("output/communities.parquet",),
+    "build_index": (
+        "output/communities.parquet",
+        "output/community_reports.parquet",
+    ),
+    "score": ("summary.json",),
+}
 
 
 def _resolve_runtime(runtime):
@@ -126,6 +141,8 @@ def entry_id_for(
     settings_canonical_full_sha256,
     extract_identity,
     variant,
+    predecessor_entry_ids=None,
+    output_sha256=None,
 ):
     """Return the full sha256 entry id minted at artifact creation."""
     fields = [
@@ -137,14 +154,99 @@ def entry_id_for(
         extract_identity,
         variant,
     ]
+    if predecessor_entry_ids is not None or output_sha256 is not None:
+        fields.append(
+            ",".join(str(entry or "") for entry in predecessor_entry_ids or [])
+        )
+        fields.append(str(output_sha256 or ""))
     joined = "|".join(str(field or "") for field in fields)
     return hashlib.sha256(joined.encode()).hexdigest()
 
 
-def creation_stamp(kind, corpus, arm, profile, settings, extract_identity, variant):
+def _identity_file_sha256(path):
+    """Return the sha256 hex digest of one identity file, failing loudly when absent."""
+    path = Path(path)
+    if not path.is_file():
+        raise SystemExit(
+            f"missing identity output {path} for entry hashing; "
+            "refusing unbound entry id"
+        )
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def output_sha256_for(base_dir, relpaths):
+    """Return sha256 over sorted identity file lines for base_dir, failing loudly on missing files."""
+    base_dir = Path(base_dir)
+    lines = [
+        f"{relpath} {_identity_file_sha256(base_dir / relpath)}"
+        for relpath in sorted(relpaths)
+    ]
+    listing = "".join(f"{line}\n" for line in lines)
+    return hashlib.sha256(listing.encode()).hexdigest()
+
+
+def identity_output_sha256_for(kind, path):
+    """Return the identity output sha256 for one completed artifact path of the given kind."""
+    path = Path(path)
+    if kind == "query":
+        return output_sha256_for(path.parent, (path.name,))
+    if kind == "score":
+        base_dir = path.parent if path.is_file() else path
+        return output_sha256_for(base_dir, ("summary.json",))
+    relpaths = IDENTITY_OUTPUTS.get(kind)
+    if relpaths is None:
+        raise SystemExit(
+            f"no identity outputs defined for kind {kind!r}; "
+            "refusing unverifiable entry"
+        )
+    return output_sha256_for(path, relpaths)
+
+
+def verify_identity_output(record, path):
+    """Fail loudly when a v2 record's identity outputs no longer match the stamped hash."""
+    expected = record.get("output_sha256") if isinstance(record, dict) else None
+    if not expected:
+        return
+    actual = identity_output_sha256_for(record.get("kind"), path)
+    if actual != expected:
+        raise SystemExit(
+            f"identity output mismatch for entry {record.get('entry_id')} at {path}: "
+            f"expected {expected}, computed {actual}; refusing tampered artifact"
+        )
+
+
+def creation_stamp(
+    kind,
+    corpus,
+    arm,
+    profile,
+    settings,
+    extract_identity,
+    variant,
+    predecessor_entry_ids=None,
+    output_base_dir=None,
+    output_relpaths=None,
+    output_sha256=None,
+):
     """Return the identity stamp for one newly created artifact."""
     profile_name = profile["profile"] if isinstance(profile, dict) else profile
-    settings_sha256 = canonical_hash_full(settings, extract_identity=extract_identity)
+    settings_sha256 = canonical_hash_full(
+        _canonicalise_downstream_strings(settings), extract_identity=extract_identity
+    )
+    predecessors = (
+        list(predecessor_entry_ids) if predecessor_entry_ids is not None else []
+    )
+    resolved_output_sha256 = output_sha256
+    if resolved_output_sha256 is None and output_base_dir is not None:
+        if output_relpaths is not None:
+            resolved_output_sha256 = output_sha256_for(output_base_dir, output_relpaths)
+        else:
+            resolved_output_sha256 = identity_output_sha256_for(kind, output_base_dir)
+    chained = predecessor_entry_ids is not None or resolved_output_sha256 is not None
     return {
         "entry_id": entry_id_for(
             kind,
@@ -154,13 +256,42 @@ def creation_stamp(kind, corpus, arm, profile, settings, extract_identity, varia
             settings_sha256,
             extract_identity,
             variant,
+            predecessor_entry_ids=predecessors if chained else None,
+            output_sha256=resolved_output_sha256 if chained else None,
         ),
         "settings_sha256": settings_sha256,
         "extract_identity": extract_identity,
         "arm": arm,
         "profile": profile_name,
         "variant": variant,
+        "predecessor_entry_ids": predecessors,
+        "output_sha256": resolved_output_sha256,
     }
+
+
+def stamp_with_outputs(stamp, kind, corpus, base_dir, predecessor_entry_ids=None):
+    """Return stamp with v2 entry id bound to the completed identity outputs under base_dir."""
+    predecessors = (
+        list(predecessor_entry_ids)
+        if predecessor_entry_ids is not None
+        else list(stamp.get("predecessor_entry_ids") or [])
+    )
+    output_sha256 = identity_output_sha256_for(kind, base_dir)
+    finalised = dict(stamp)
+    finalised["predecessor_entry_ids"] = predecessors
+    finalised["output_sha256"] = output_sha256
+    finalised["entry_id"] = entry_id_for(
+        kind,
+        corpus,
+        stamp.get("arm"),
+        stamp.get("profile"),
+        stamp.get("settings_sha256"),
+        stamp.get("extract_identity"),
+        stamp.get("variant"),
+        predecessor_entry_ids=predecessors,
+        output_sha256=output_sha256,
+    )
+    return finalised
 
 
 def settings_for(profile, metrics_dir, runtime=None):
@@ -288,6 +419,8 @@ def write_provenance(
     extract_identity=None,
     entry_id=None,
     extract_variant=None,
+    output_sha256=None,
+    predecessor_entry_ids=None,
 ):
     """Write provenance.json into a variant directory and return its payload."""
     from bench_harness.graphrag.support import write_json
@@ -301,6 +434,8 @@ def write_provenance(
         "extract_identity": extract_identity,
         "entry_id": entry_id,
         "extract_variant": extract_variant,
+        "output_sha256": output_sha256,
+        "predecessor_entry_ids": predecessor_entry_ids,
     }
     write_json(index_dir / "provenance.json", payload)
     return payload

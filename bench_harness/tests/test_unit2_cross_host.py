@@ -222,6 +222,101 @@ def test_enqueue_stamps_known_entries_else_null(tmp_path):
     assert jobs[2]["params"]["input_entry_id"] is None
 
 
+def score_enqueue_args(tmp_path):
+    """Return single-score enqueue arguments backed by a judge profile file."""
+    profile_path = tmp_path / "judge-profile.yaml"
+    profile_path.write_text(yaml.safe_dump(good_profile("judgeprof"), sort_keys=False))
+    runtime = RuntimeConfig(
+        bind_host="127.0.0.1",
+        bench_work="/home/luke/bench-work",
+        work="/home/luke/bench-work/work",
+        bench_root="/home/luke/bench-work/third_party/GraphRAG-Benchmark",
+        python="/bench-work/python",
+        bench_python="/bench-work/bench-python",
+    )
+    return SimpleNamespace(
+        work=tmp_path,
+        enqueue_kind="score",
+        only="Novel-X",
+        profile=profile_path,
+        runtime=runtime,
+        arm="vdstar",
+        mode="local",
+        priority=None,
+        concurrency=2,
+        judge_label="vllm-awq7b",
+        judge_mode="API",
+        judge_model="judge-model",
+        base_url="http://127.0.0.1:8000/v1",
+        timeout=300,
+        max_concurrent=2,
+    )
+
+
+def seed_query_record(work):
+    """Seed the latest completed vdstar query record for Novel-X local."""
+    seed_record(
+        work,
+        kind="query",
+        mode="local",
+        arm="vdstar",
+        variant="vdstar-testvariant",
+        entry_id="entry-query-1",
+        path="results/vdstar/vdstar-testvariant/local/Novel-X.json",
+        detail={"index_entry_id": "entry-index-1"},
+    )
+
+
+def pending_score_job(work):
+    """Return the single pending score job enqueued under work."""
+    jobs = [
+        job for job in job_queue.list_jobs(work)["pending"] if job["kind"] == "score"
+    ]
+    assert len(jobs) == 1
+    return jobs[0]
+
+
+def test_cmd_enqueue_score_stamps_known_query_variant(tmp_path, capsys):
+    """Single score enqueue stamps the known query variant and matching dep."""
+    seed_query_record(tmp_path)
+    query_job = enqueue.make_job(
+        "query",
+        "Novel-X",
+        "judgeprof",
+        "vdstar-testvariant",
+        params={"mode": "local", "arm": "vdstar"},
+    )
+    assert job_queue.enqueue(tmp_path, query_job) == "created"
+    enqueue.cmd_enqueue(score_enqueue_args(tmp_path))
+    assert "enqueued 1 new jobs" in capsys.readouterr().out
+    score_job = pending_score_job(tmp_path)
+    assert score_job["variant"] == "vdstar-testvariant"
+    assert score_job["depends_on"] == [query_job["id"]]
+
+
+def test_cmd_enqueue_score_known_variant_without_queue_job_has_no_dep(tmp_path):
+    """Single score enqueue stamps the known variant with no dep when absent."""
+    seed_query_record(tmp_path)
+    enqueue.cmd_enqueue(score_enqueue_args(tmp_path))
+    score_job = pending_score_job(tmp_path)
+    assert score_job["variant"] == "vdstar-testvariant"
+    assert score_job["depends_on"] == []
+
+
+def test_cmd_enqueue_score_without_query_record_recomputes_variant(tmp_path):
+    """Single score enqueue falls back to the recomputed variant without a record."""
+    profile = good_profile("judgeprof")
+    extract_token = variants.extract_identity_for_settings(
+        extract_graph_settings(profile, "metrics")
+    )
+    expected_variant = variants.downstream_variant(profile, "vdstar", extract_token)
+    enqueue.cmd_enqueue(score_enqueue_args(tmp_path))
+    score_job = pending_score_job(tmp_path)
+    assert score_job["variant"] == expected_variant
+    assert score_job["variant"] != "vdstar-testvariant"
+    assert score_job["depends_on"] == []
+
+
 def stub_execute_stage(monkeypatch, tmp_path):
     """Stub execute_stage externals and return (args, index_dir, manifest_path)."""
 

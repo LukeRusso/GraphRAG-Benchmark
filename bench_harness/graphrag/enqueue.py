@@ -34,10 +34,10 @@ def _known_query(work, corpus, mode, arm):
         and record.get("entry_id")
     ]
     if not found:
-        return None, None
+        return None, None, None
     latest = found[-1]
     detail = latest.get("detail") if isinstance(latest.get("detail"), dict) else {}
-    return latest["entry_id"], detail.get("index_entry_id")
+    return latest["entry_id"], detail.get("index_entry_id"), latest.get("variant")
 
 
 def stamp_job_params(work, jobs):
@@ -74,7 +74,7 @@ def stamp_job_params(work, jobs):
             params["index_entry_id"] = index_entry_id
             params["input_entry_id"] = index_entry_id
         elif kind == "score":
-            query_entry_id, index_entry_id = _known_query(
+            query_entry_id, index_entry_id, _known_query_variant = _known_query(
                 work, corpus, params.get("mode"), arm
             )
             if not index_entry_id:
@@ -284,6 +284,8 @@ def cmd_enqueue(args):
             "extract_graph", args.only, profile["profile"], extract_variant
         )["id"]
         arm_variant = downstream_variant(profile, arm, extract_token) if arm else None
+        _, _, known_query_variant = _known_query(args.work, args.only, args.mode, arm)
+        query_variant = known_query_variant or arm_variant or variant
         arm_id = make_job(
             "build_communities",
             args.only,
@@ -298,7 +300,7 @@ def cmd_enqueue(args):
             "query",
             args.only,
             profile["profile"],
-            arm_variant or variant,
+            query_variant,
             params=run_params,
         )["id"]
         if args.enqueue_kind == "build_index":
@@ -357,7 +359,7 @@ def cmd_enqueue(args):
                     "score",
                     args.only,
                     profile["profile"],
-                    arm_variant or variant,
+                    query_variant,
                     depends_on=deps,
                     priority=args.priority or 300,
                     params={

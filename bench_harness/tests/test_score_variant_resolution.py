@@ -16,6 +16,8 @@ from bench_harness.graphrag.support import load_profile
 BENCH_ROOT = Path(__file__).resolve().parents[2]
 INDEX_VARIANT = "vdstar-13ebe048"
 DOWNSTREAM_VARIANT = "vdstar-8c61f323"
+PINNED_DETAIL_VARIANT = "vdstar-11111111"
+PINNED_TOP_LEVEL_VARIANT = "vdstar-22222222"
 
 
 def good_profile(name="judgeprof"):
@@ -121,6 +123,14 @@ def pending_score_job(work):
     return jobs[0]
 
 
+def pending_score_job_or_none(work):
+    """Return the single pending score job under work, or None when absent."""
+    enqueued = [
+        job for job in job_queue.list_jobs(work)["pending"] if job["kind"] == "score"
+    ]
+    return enqueued[0] if enqueued else None
+
+
 def recomputed_judge_variant():
     """Return the downstream variant recomputed from the judge profile."""
     profile = good_profile()
@@ -224,3 +234,126 @@ def test_no_record_and_no_results_falls_back_to_recompute(tmp_path):
     assert score_job["variant"] == recomputed_judge_variant()
     assert score_job["variant"] != INDEX_VARIANT
     assert score_job["depends_on"] == []
+
+
+def test_preset_detail_query_variant_wins_over_later_latest_record(tmp_path):
+    """A pinned query entry detail token beats a later latest query record."""
+    seed_record(
+        tmp_path,
+        entry_id="entry-query-pinned",
+        detail={
+            "index_entry_id": "entry-index-pinned",
+            "query_variant": PINNED_DETAIL_VARIANT,
+        },
+    )
+    seed_record(
+        tmp_path,
+        entry_id="entry-query-latest",
+        variant=INDEX_VARIANT,
+        detail={
+            "index_entry_id": "entry-index-latest",
+            "query_variant": DOWNSTREAM_VARIANT,
+        },
+    )
+    query_job = enqueue.make_job(
+        "query",
+        "Novel-X",
+        "judgeprof",
+        PINNED_DETAIL_VARIANT,
+        params={"mode": "local", "arm": "vdstar"},
+    )
+    assert job_queue.enqueue(tmp_path, query_job) == "created"
+    args = score_enqueue_args(tmp_path)
+    args.query_entry_id = "entry-query-pinned"
+    enqueue.cmd_enqueue(args)
+    score_job = pending_score_job(tmp_path)
+    assert score_job["variant"] == PINNED_DETAIL_VARIANT
+    assert score_job["variant"] != DOWNSTREAM_VARIANT
+    assert score_job["params"]["query_entry_id"] == "entry-query-pinned"
+    assert score_job["params"]["index_entry_id"] == "entry-index-pinned"
+    assert score_job["depends_on"] == [query_job["id"]]
+
+
+def test_preset_missing_query_entry_raises_system_exit(tmp_path):
+    """A preset query entry with no ledger record fails loud naming the id."""
+    args = score_enqueue_args(tmp_path)
+    args.query_entry_id = "entry-query-missing"
+    with pytest.raises(SystemExit) as raised:
+        enqueue.cmd_enqueue(args)
+    assert "entry-query-missing" in str(raised.value.code)
+
+
+def test_preset_non_query_kind_raises_system_exit(tmp_path):
+    """A preset entry for a non-query record fails loud naming id and kind."""
+    seed_record(
+        tmp_path,
+        kind="build_communities",
+        mode=None,
+        variant=INDEX_VARIANT,
+        entry_id="entry-build-pinned",
+        path="indexes/Novel-X/vdstar-13ebe048",
+        detail={},
+    )
+    args = score_enqueue_args(tmp_path)
+    args.query_entry_id = "entry-build-pinned"
+    with pytest.raises(SystemExit) as raised:
+        enqueue.cmd_enqueue(args)
+    message = str(raised.value.code)
+    assert "entry-build-pinned" in message
+    assert "build_communities" in message
+
+
+def test_preset_top_level_variant_used_when_scoped_results_exist(tmp_path):
+    """Without a detail token the pinned top-level variant needs its results dir."""
+    seed_record(
+        tmp_path,
+        entry_id="entry-query-pinned",
+        variant=PINNED_TOP_LEVEL_VARIANT,
+        detail={"index_entry_id": "entry-index-pinned"},
+    )
+    seed_record(
+        tmp_path,
+        entry_id="entry-query-latest",
+        variant=INDEX_VARIANT,
+        detail={
+            "index_entry_id": "entry-index-latest",
+            "query_variant": DOWNSTREAM_VARIANT,
+        },
+    )
+    write_results_file(
+        tmp_path, f"results/vdstar/{PINNED_TOP_LEVEL_VARIANT}/local/Novel-X.json"
+    )
+    args = score_enqueue_args(tmp_path)
+    args.query_entry_id = "entry-query-pinned"
+    enqueue.cmd_enqueue(args)
+    score_job = pending_score_job(tmp_path)
+    assert score_job["variant"] == PINNED_TOP_LEVEL_VARIANT
+    assert score_job["variant"] != DOWNSTREAM_VARIANT
+    assert score_job["params"]["query_entry_id"] == "entry-query-pinned"
+    assert score_job["params"]["index_entry_id"] == "entry-index-pinned"
+
+
+def test_preset_without_usable_variant_raises_system_exit(tmp_path):
+    """A pinned record with no usable token never falls back to the latest record."""
+    seed_record(
+        tmp_path,
+        entry_id="entry-query-pinned",
+        variant=PINNED_TOP_LEVEL_VARIANT,
+        detail={"index_entry_id": "entry-index-pinned"},
+    )
+    seed_record(
+        tmp_path,
+        entry_id="entry-query-latest",
+        variant=INDEX_VARIANT,
+        detail={
+            "index_entry_id": "entry-index-latest",
+            "query_variant": DOWNSTREAM_VARIANT,
+        },
+    )
+    args = score_enqueue_args(tmp_path)
+    args.query_entry_id = "entry-query-pinned"
+    with pytest.raises(SystemExit) as raised:
+        enqueue.cmd_enqueue(args)
+    message = str(raised.value.code)
+    assert "entry-query-pinned" in message
+    assert pending_score_job_or_none(tmp_path) is None

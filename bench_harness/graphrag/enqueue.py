@@ -110,26 +110,81 @@ def _resolve_query_index_record(work, corpus, arm, preset_entry_id=None):
     return next(iter(distinct.values()))
 
 
+def _top_level_variant_with_scoped_results(work, corpus, mode, arm, record_variant):
+    """Return the record top-level variant when its scoped results file exists."""
+    if arm and record_variant:
+        scoped_results = results_dir_for(work, record_variant, mode) / f"{corpus}.json"
+        if scoped_results.exists():
+            return record_variant
+    return None
+
+
 def _score_variant_for_query(
-    work, corpus, mode, arm, runtime, extract_token, fallback_variant
+    work,
+    corpus,
+    mode,
+    arm,
+    runtime,
+    extract_token,
+    fallback_variant,
+    query_entry_id=None,
 ):
     """Return the score variant resolved from the latest completed query.
 
-    The query record detail query_variant wins. Failing that, the record
+    A preset query_entry_id pins one query record above the latest record:
+    its detail query_variant wins, else its top-level variant counts only
+    when its scoped results file exists, and otherwise enqueue fails loud
+    rather than falling back to the latest record. Unpinned, the latest
+    query record detail query_variant wins. Failing that, the record
     top-level variant counts only when its scoped results file exists, then
     a sole scoped results variant on disk, then the qwen34b32 downstream
     variant when only the legacy results path exists, and finally the
     supplied fallback variant.
     """
+    if query_entry_id:
+        pinned_record = ledger.lookup_entry(work, query_entry_id)
+        if pinned_record is None:
+            raise SystemExit(
+                f"preset query entry {query_entry_id} not found in ledger "
+                f"for {corpus} ({arm} {mode}); refusing to fall back "
+                "to the latest query record"
+            )
+        if pinned_record.get("kind") != "query":
+            raise SystemExit(
+                f"preset query entry {query_entry_id} is a "
+                f"{pinned_record.get('kind')} record, not a query record, "
+                f"for {corpus} ({arm} {mode}); refusing to fall back "
+                "to the latest query record"
+            )
+        pinned_detail = (
+            pinned_record.get("detail")
+            if isinstance(pinned_record.get("detail"), dict)
+            else {}
+        )
+        if pinned_detail.get("query_variant"):
+            return pinned_detail["query_variant"]
+        validated_variant = _top_level_variant_with_scoped_results(
+            work, corpus, mode, arm, pinned_record.get("variant")
+        )
+        if validated_variant:
+            return validated_variant
+        raise SystemExit(
+            f"pinned query entry {query_entry_id} for {corpus} ({arm} {mode}) "
+            "has no usable query variant (no detail query_variant and no "
+            f"scoped results for top-level variant "
+            f"{pinned_record.get('variant')}); refusing to fall back "
+            "to the latest query record"
+        )
     _, index_entry_id, record_variant, detail_query_variant = _known_query(
         work, corpus, mode, arm
     )
     if detail_query_variant:
         return detail_query_variant
-    if arm and record_variant:
-        scoped_results = results_dir_for(work, record_variant, mode) / f"{corpus}.json"
-        if scoped_results.exists():
-            return record_variant
+    validated_variant = _top_level_variant_with_scoped_results(
+        work, corpus, mode, arm, record_variant
+    )
+    if validated_variant:
+        return validated_variant
     if arm:
         discovered_results = sorted(
             Path(work).glob(f"results/{arm}/*/{mode}/{corpus}.json")
@@ -205,6 +260,21 @@ def stamp_job_params(work, jobs):
                 _known_query_variant,
                 _detail_query_variant,
             ) = _known_query(work, corpus, params.get("mode"), arm)
+            if params.get("query_entry_id"):
+                pinned_query_record = ledger.lookup_entry(
+                    work, params["query_entry_id"]
+                )
+                if pinned_query_record is not None:
+                    pinned_detail = (
+                        pinned_query_record.get("detail")
+                        if isinstance(pinned_query_record.get("detail"), dict)
+                        else {}
+                    )
+                    index_entry_id = (
+                        pinned_detail.get("index_entry_id")
+                        or pinned_query_record.get("index_entry_id")
+                        or index_entry_id
+                    )
             if not index_entry_id:
                 index_kind = "build_communities" if arm else "build_index"
                 index_entry_id = _known_entry(
@@ -417,6 +487,11 @@ def cmd_enqueue(args):
             "extract_graph", args.only, profile["profile"], extract_variant
         )["id"]
         arm_variant = downstream_variant(profile, arm, extract_token) if arm else None
+        preset_query_entry_id = (
+            getattr(args, "query_entry_id", None)
+            if args.enqueue_kind == "score"
+            else None
+        )
         query_variant = _score_variant_for_query(
             args.work,
             args.only,
@@ -425,10 +500,13 @@ def cmd_enqueue(args):
             runtime,
             extract_token,
             arm_variant or variant,
+            query_entry_id=preset_query_entry_id,
         )
         run_params = {"mode": args.mode}
         if arm:
             run_params["arm"] = arm
+        if preset_query_entry_id:
+            run_params["query_entry_id"] = preset_query_entry_id
         run_id = make_job(
             "query",
             args.only,

@@ -164,7 +164,7 @@ def test_downstream_variant_raw_profile_token_is_stable():
     """The raw qwen34b profile keeps its established downstream token."""
     raw = raw_qwen34b_profile()
     token = variants.downstream_variant(raw, "vdstar", "extract-qwen35llama-7b598878")
-    assert token == "vdstar-81c6adf7"
+    assert token == "vdstar-4602c366"
 
 
 def test_downstream_variant_substituted_profiles_mint_identical_tokens():
@@ -191,9 +191,10 @@ def test_downstream_variant_substituted_profiles_mint_identical_tokens():
         ),
     )
     token = "extract-qwen35llama-7b598878"
-    assert variants.downstream_variant(
-        laptop, "vdstar", token
-    ) == variants.downstream_variant(desktop, "vdstar", token)
+    raw_token = variants.downstream_variant(raw, "vdstar", token)
+    laptop_token = variants.downstream_variant(laptop, "vdstar", token)
+    desktop_token = variants.downstream_variant(desktop, "vdstar", token)
+    assert raw_token == laptop_token == desktop_token == "vdstar-4602c366"
 
 
 def test_downstream_variant_changed_setting_changes_token():

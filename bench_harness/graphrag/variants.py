@@ -224,8 +224,11 @@ def _canonicalise_downstream_string(value):
     """
     if "${" in value:
         return value
+    out = value.replace("{bench_work}", "bench-work").replace(
+        "{bind_host}", "bind-host"
+    )
     out = _URL_RE.sub(
-        lambda match: f"{match.group(1)}bind-host{match.group(3) or ''}", value
+        lambda match: f"{match.group(1)}bind-host{match.group(3) or ''}", out
     )
     return _BENCH_WORK_SEGMENT_RE.sub("bench-work", out)
 

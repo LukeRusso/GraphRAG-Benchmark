@@ -1,5 +1,6 @@
 """Creation stamps and settings localisation for Bench harness stages."""
 
+import copy
 import hashlib
 import re
 
@@ -198,7 +199,17 @@ def extract_settings_for(profile, metrics_dir, runtime=None):
 def arm_config_for(profile, arm):
     """Return downstream settings overrides for an arm name."""
     algorithms = {"leiden": "Leiden", "vdstar": "VDStar"}
-    return {"cluster_graph": {"algorithm": algorithms.get(arm, arm)}}
+    overrides = {}
+    if isinstance(profile, dict):
+        passthrough = profile.get("settings_passthrough")
+        if isinstance(passthrough, dict):
+            overrides = copy.deepcopy(passthrough)
+    cluster_graph = overrides.get("cluster_graph")
+    if not isinstance(cluster_graph, dict):
+        cluster_graph = {}
+    cluster_graph["algorithm"] = algorithms.get(arm, arm)
+    overrides["cluster_graph"] = cluster_graph
+    return overrides
 
 
 _BENCH_WORK_SEGMENT_RE = re.compile(r"\S*?/bench-work(?=/|\s|$)")

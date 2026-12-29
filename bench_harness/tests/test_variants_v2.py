@@ -210,6 +210,86 @@ def test_downstream_variant_changed_setting_changes_token():
     ) != variants.downstream_variant(changed, "vdstar", token)
 
 
+def passthrough_profile():
+    """Return a good profile carrying vdstar cluster passthrough settings."""
+    profile = good_profile()
+    profile["settings_passthrough"] = {
+        "cluster_graph": {
+            "epsilon_levels": [0.25, 0.45, 0.65],
+            "mu": 3,
+            "rho": 0.02,
+            "seed": 42,
+        }
+    }
+    return profile
+
+
+def test_downstream_settings_include_passthrough_cluster_keys():
+    """Downstream YAML keeps indexing cluster keys and adds passthrough keys."""
+    profile = passthrough_profile()
+    text, variant = variants.downstream_settings_for(
+        profile, "vdstar", "extract-x/output", "token", "metrics"
+    )
+    rendered = yaml.safe_load(text)
+    assert rendered["cluster_graph"]["algorithm"] == "VDStar"
+    assert rendered["cluster_graph"]["max_cluster_size"] == 10
+    assert rendered["cluster_graph"]["epsilon_levels"] == [0.25, 0.45, 0.65]
+    assert rendered["cluster_graph"]["mu"] == 3
+    assert rendered["cluster_graph"]["rho"] == 0.02
+    assert rendered["cluster_graph"]["seed"] == 42
+    _default_text, default_variant = variants.downstream_settings_for(
+        good_profile(), "vdstar", "extract-x/output", "token", "metrics"
+    )
+    assert variant != default_variant
+
+
+def test_arm_config_passthrough_algorithm_stays_with_arm():
+    """A passthrough algorithm never overrides the arm algorithm."""
+    profile = passthrough_profile()
+    profile["settings_passthrough"]["cluster_graph"]["algorithm"] = "Leiden"
+    overrides = variants.arm_config_for(profile, "vdstar")
+    assert overrides["cluster_graph"]["algorithm"] == "VDStar"
+    assert overrides["cluster_graph"]["epsilon_levels"] == [0.25, 0.45, 0.65]
+    assert profile["settings_passthrough"]["cluster_graph"]["algorithm"] == "Leiden"
+
+
+def test_downstream_settings_without_passthrough_render_unchanged():
+    """Profiles without passthrough render the established downstream YAML."""
+    profile = good_profile()
+    text, _variant = variants.downstream_settings_for(
+        profile, "vdstar", "extract-x/output", "token", "metrics"
+    )
+    expected = yaml.safe_dump(
+        post_extract_settings(
+            profile,
+            {"cluster_graph": {"algorithm": "VDStar"}},
+            "extract-x/output",
+            "metrics",
+        ),
+        sort_keys=False,
+    )
+    assert text == expected
+    assert yaml.safe_load(text)["cluster_graph"] == {
+        "algorithm": "VDStar",
+        "max_cluster_size": 10,
+    }
+
+
+def test_downstream_settings_parse_through_graphrag_config():
+    """Rendered passthrough settings parse through the GraphRAG config model."""
+    config_module = pytest.importorskip("graphrag.config.models.graph_rag_config")
+    profile = passthrough_profile()
+    text, _variant = variants.downstream_settings_for(
+        profile, "vdstar", "extract-x/output", "token", "metrics"
+    )
+    config = config_module.GraphRagConfig.model_validate(yaml.safe_load(text))
+    assert config.cluster_graph.algorithm.value == "VDStar"
+    assert config.cluster_graph.epsilon_levels == [0.25, 0.45, 0.65]
+    assert config.cluster_graph.mu == 3
+    assert config.cluster_graph.rho == 0.02
+    assert config.cluster_graph.seed == 42
+
+
 def test_extract_identity_for_settings_is_full_pattern_hash(tmp_path):
     """Extract identity is the full canonical hash of the extract settings."""
     foreign_profile = make_profile("192.168.44.2", "/data/other/bench-work")

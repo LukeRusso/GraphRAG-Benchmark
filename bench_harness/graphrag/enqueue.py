@@ -34,10 +34,65 @@ def _known_query(work, corpus, mode, arm):
         and record.get("entry_id")
     ]
     if not found:
-        return None, None, None
+        return None, None, None, None
     latest = found[-1]
     detail = latest.get("detail") if isinstance(latest.get("detail"), dict) else {}
-    return latest["entry_id"], detail.get("index_entry_id"), latest.get("variant")
+    return (
+        latest["entry_id"],
+        detail.get("index_entry_id"),
+        latest.get("variant"),
+        detail.get("query_variant"),
+    )
+
+
+def _score_variant_for_query(
+    work, corpus, mode, arm, runtime, extract_token, fallback_variant
+):
+    """Return the score variant resolved from the latest completed query.
+
+    The query record detail query_variant wins. Failing that, the record
+    top-level variant counts only when its scoped results file exists, then
+    a sole scoped results variant on disk, then the qwen34b32 downstream
+    variant when only the legacy results path exists, and finally the
+    supplied fallback variant.
+    """
+    _, index_entry_id, record_variant, detail_query_variant = _known_query(
+        work, corpus, mode, arm
+    )
+    if detail_query_variant:
+        return detail_query_variant
+    if arm and record_variant:
+        scoped_results = (
+            Path(work) / "results" / arm / record_variant / mode / f"{corpus}.json"
+        )
+        if scoped_results.exists():
+            return record_variant
+    if arm:
+        discovered_results = sorted(
+            Path(work).glob(f"results/{arm}/*/{mode}/{corpus}.json")
+        )
+        if len(discovered_results) > 1:
+            candidates = ", ".join(str(path) for path in discovered_results)
+            raise SystemExit(
+                f"multiple query results candidates for {corpus} "
+                f"({arm} {mode}): {candidates}; delete the duplicates"
+            )
+        if discovered_results:
+            return discovered_results[0].parent.parent.name
+    if arm and (Path(work) / "results" / mode / f"{corpus}.json").exists():
+        bench_root = Path(
+            getattr(runtime, "bench_root", None) or Path(__file__).resolve().parents[2]
+        )
+        downstream_profile = load_profile(
+            bench_root / "bench_harness/graphrag/profiles/qwen34b32.yaml", runtime
+        )
+        downstream_extract_token = extract_token
+        if index_entry_id:
+            index_record = ledger.lookup_entry(work, index_entry_id)
+            if index_record is not None and index_record.get("extract_identity"):
+                downstream_extract_token = index_record["extract_identity"]
+        return downstream_variant(downstream_profile, arm, downstream_extract_token)
+    return fallback_variant
 
 
 def stamp_job_params(work, jobs):
@@ -74,9 +129,12 @@ def stamp_job_params(work, jobs):
             params["index_entry_id"] = index_entry_id
             params["input_entry_id"] = index_entry_id
         elif kind == "score":
-            query_entry_id, index_entry_id, _known_query_variant = _known_query(
-                work, corpus, params.get("mode"), arm
-            )
+            (
+                query_entry_id,
+                index_entry_id,
+                _known_query_variant,
+                _detail_query_variant,
+            ) = _known_query(work, corpus, params.get("mode"), arm)
             if not index_entry_id:
                 index_kind = "build_communities" if arm else "build_index"
                 index_entry_id = _known_entry(
@@ -284,8 +342,15 @@ def cmd_enqueue(args):
             "extract_graph", args.only, profile["profile"], extract_variant
         )["id"]
         arm_variant = downstream_variant(profile, arm, extract_token) if arm else None
-        _, _, known_query_variant = _known_query(args.work, args.only, args.mode, arm)
-        query_variant = known_query_variant or arm_variant or variant
+        query_variant = _score_variant_for_query(
+            args.work,
+            args.only,
+            args.mode,
+            arm,
+            runtime,
+            extract_token,
+            arm_variant or variant,
+        )
         arm_id = make_job(
             "build_communities",
             args.only,

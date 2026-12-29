@@ -279,6 +279,9 @@ def pending_score_job(work):
 def test_cmd_enqueue_score_stamps_known_query_variant(tmp_path, capsys):
     """Single score enqueue stamps the known query variant and matching dep."""
     seed_query_record(tmp_path)
+    scoped_results = tmp_path / "results/vdstar/vdstar-testvariant/local/Novel-X.json"
+    scoped_results.parent.mkdir(parents=True)
+    scoped_results.write_text("[]")
     query_job = enqueue.make_job(
         "query",
         "Novel-X",
@@ -297,6 +300,9 @@ def test_cmd_enqueue_score_stamps_known_query_variant(tmp_path, capsys):
 def test_cmd_enqueue_score_known_variant_without_queue_job_has_no_dep(tmp_path):
     """Single score enqueue stamps the known variant with no dep when absent."""
     seed_query_record(tmp_path)
+    scoped_results = tmp_path / "results/vdstar/vdstar-testvariant/local/Novel-X.json"
+    scoped_results.parent.mkdir(parents=True)
+    scoped_results.write_text("[]")
     enqueue.cmd_enqueue(score_enqueue_args(tmp_path))
     score_job = pending_score_job(tmp_path)
     assert score_job["variant"] == "vdstar-testvariant"

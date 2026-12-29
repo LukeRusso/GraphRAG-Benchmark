@@ -459,9 +459,7 @@ def _sidecar_path(work, job):
     if arm and variant:
         from bench_harness.common.paths import results_dir_for
 
-        return results_dir_for(work, arm, variant, mode) / (
-            f"{job['corpus']}.sidecar.jsonl"
-        )
+        return results_dir_for(work, variant, mode) / (f"{job['corpus']}.sidecar.jsonl")
     from bench_harness.common.paths import legacy_results_dir_for
 
     return legacy_results_dir_for(work, mode) / f"{job['corpus']}.sidecar.jsonl"

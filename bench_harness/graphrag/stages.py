@@ -389,7 +389,7 @@ def run_queries(args):
                 "pass --variant or run via its query job; "
                 "refusing unscoped results path"
             )
-        results_dir = results_dir_for(args.work, arm, query_variant, args.mode)
+        results_dir = results_dir_for(args.work, query_variant, args.mode)
         marker_variant = query_variant
         results_dir.mkdir(parents=True, exist_ok=True)
         results = results_dir / f"{corpus}.json"
@@ -476,7 +476,7 @@ def run_queries(args):
         manifest_path = (
             args.work
             / "manifests"
-            / usage_manifest_name(corpus, arm, query_variant, args.mode)
+            / usage_manifest_name(corpus, query_variant, args.mode)
         )
         write_json(manifest_path, usage)
         query_entry_id = entry_id_for(
@@ -524,9 +524,7 @@ def run_queries(args):
         raise SystemExit(1)
     if not args.dry_run and marker_variant:
         write_json(
-            args.work
-            / "manifests"
-            / query_complete_name(arm, marker_variant, args.mode),
+            args.work / "manifests" / query_complete_name(marker_variant, args.mode),
             {"mode": args.mode, "variant": marker_variant},
         )
 
@@ -573,14 +571,14 @@ def run_score(args):
                     flush=True,
                 )
                 warned_index_fallback = True
-        results = results_dir_for(args.work, arm, query_variant, args.mode) / (
+        results = results_dir_for(args.work, query_variant, args.mode) / (
             f"{corpus}.json"
         )
         if not results.exists():
             print(f"skip missing results {corpus} ({results})")
             continue
         out_dir = score_out_dir_for(
-            args.work, args.judge_label, arm, query_variant, args.mode, corpus
+            args.work, args.judge_label, query_variant, args.mode, corpus
         )
         legacy_out_dir = legacy_score_out_dir_for(
             args.work, args.judge_label, args.mode, corpus
@@ -657,9 +655,7 @@ def run_score(args):
             "--raw-log",
             str(out_dir / "raw_log.jsonl"),
         ]
-        log_path = (
-            args.work / "logs" / score_log_name(corpus, arm, query_variant, args.mode)
-        )
+        log_path = args.work / "logs" / score_log_name(corpus, query_variant, args.mode)
         started = time.time()
         with log_path.open("w") as log:
             result = subprocess.run(

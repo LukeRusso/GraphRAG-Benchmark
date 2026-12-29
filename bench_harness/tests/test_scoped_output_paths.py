@@ -18,23 +18,28 @@ def test_paths_helpers_scoped_and_fail_loud(tmp_path):
         score_out_dir_for,
     )
 
-    assert results_dir_for(tmp_path, "leiden", "leiden-downstream-x", "global") == (
+    assert results_dir_for(tmp_path, "leiden-downstream-x", "global") == (
         tmp_path / "results/leiden/leiden-downstream-x/global"
     )
     assert score_out_dir_for(
-        tmp_path, "vllm-awq7b", "vdstar", "vdstar-y", "local", "Novel-X"
+        tmp_path, "vllm-awq7b", "vdstar-y", "local", "Novel-X"
     ) == (tmp_path / "scores/vllm-awq7b/vdstar/vdstar-y/local/Novel-X")
+    assert results_dir_for(tmp_path, "random-seed42", "global") == (
+        tmp_path / "results/random/random-seed42/global"
+    )
     assert legacy_score_out_dir_for(tmp_path, "vllm-awq7b", "local", "Novel-X") == (
         tmp_path / "scores/vllm-awq7b/local/Novel-X"
     )
-    with pytest.raises(SystemExit, match="missing arm"):
-        results_dir_for(tmp_path, None, "leiden-downstream-x", "global")
     with pytest.raises(SystemExit, match="missing variant"):
-        results_dir_for(tmp_path, "leiden", "", "global")
-    with pytest.raises(SystemExit, match="missing arm"):
-        score_out_dir_for(tmp_path, "vllm-awq7b", None, "vdstar-y", "local", "Novel-X")
+        results_dir_for(tmp_path, None, "global")
     with pytest.raises(SystemExit, match="missing variant"):
-        score_out_dir_for(tmp_path, "vllm-awq7b", "vdstar", None, "local", "Novel-X")
+        results_dir_for(tmp_path, "", "global")
+    with pytest.raises(SystemExit, match="missing variant"):
+        score_out_dir_for(tmp_path, "vllm-awq7b", None, "local", "Novel-X")
+    with pytest.raises(SystemExit, match="unknown arm prefix"):
+        results_dir_for(tmp_path, "extract-qwen35llama-abc123", "global")
+    with pytest.raises(SystemExit, match="unknown arm prefix"):
+        score_out_dir_for(tmp_path, "vllm-awq7b", "unknown-x", "local", "Novel-X")
 
 
 def test_run_queries_missing_downstream_variant_fails_loud(tmp_path, monkeypatch):
@@ -364,38 +369,46 @@ def test_artifact_name_helpers_scoped_and_fail_loud():
         usage_manifest_name,
     )
 
-    assert usage_manifest_name(
-        "Novel-X", "leiden", "leiden-downstream-x", "global"
-    ) == ("usage-Novel-X-leiden-leiden-downstream-x-global.json")
-    assert query_complete_name("leiden", "leiden-downstream-x", "global") == (
+    assert usage_manifest_name("Novel-X", "leiden-downstream-x", "global") == (
+        "usage-Novel-X-leiden-leiden-downstream-x-global.json"
+    )
+    assert query_complete_name("leiden-downstream-x", "global") == (
         "query-complete-leiden-leiden-downstream-x-global.json"
     )
     assert extract_complete_name("extract-qwen35llama-abc123") == (
         "extract-complete-extract-qwen35llama-abc123.json"
     )
-    assert score_log_name("Novel-X", "vdstar", "vdstar-y", "local") == (
+    assert score_log_name("Novel-X", "vdstar-y", "local") == (
         "score-Novel-X-vdstar-vdstar-y-local.log"
     )
+    assert query_complete_name("random-seed42", "local") == (
+        "query-complete-random-random-seed42-local.json"
+    )
+    assert score_log_name("Novel-X", "random-seed42", "local") == (
+        "score-Novel-X-random-random-seed42-local.log"
+    )
     with pytest.raises(SystemExit, match="missing corpus"):
-        usage_manifest_name(None, "leiden", "leiden-downstream-x", "global")
-    with pytest.raises(SystemExit, match="missing arm"):
-        usage_manifest_name("Novel-X", None, "leiden-downstream-x", "global")
+        usage_manifest_name(None, "leiden-downstream-x", "global")
     with pytest.raises(SystemExit, match="missing variant"):
-        usage_manifest_name("Novel-X", "leiden", "", "global")
-    with pytest.raises(SystemExit, match="missing mode"):
-        usage_manifest_name("Novel-X", "leiden", "leiden-downstream-x", None)
-    with pytest.raises(SystemExit, match="missing arm"):
-        query_complete_name(None, "leiden-downstream-x", "global")
+        usage_manifest_name("Novel-X", None, "global")
     with pytest.raises(SystemExit, match="missing variant"):
-        query_complete_name("leiden", None, "global")
+        usage_manifest_name("Novel-X", "", "global")
     with pytest.raises(SystemExit, match="missing mode"):
-        query_complete_name("leiden", "leiden-downstream-x", "")
+        usage_manifest_name("Novel-X", "leiden-downstream-x", None)
+    with pytest.raises(SystemExit, match="missing variant"):
+        query_complete_name(None, "global")
+    with pytest.raises(SystemExit, match="missing mode"):
+        query_complete_name("leiden-downstream-x", "")
     with pytest.raises(SystemExit, match="missing variant"):
         extract_complete_name(None)
-    with pytest.raises(SystemExit, match="missing arm"):
-        score_log_name("Novel-X", "", "vdstar-y", "local")
     with pytest.raises(SystemExit, match="missing variant"):
-        score_log_name("Novel-X", "vdstar", None, "local")
+        score_log_name("Novel-X", "", "local")
+    with pytest.raises(SystemExit, match="missing variant"):
+        score_log_name("Novel-X", None, "local")
+    with pytest.raises(SystemExit, match="unknown arm prefix"):
+        usage_manifest_name("Novel-X", "unknown-x", "global")
+    with pytest.raises(SystemExit, match="unknown arm prefix"):
+        query_complete_name("extract-qwen35llama-abc123", "global")
 
 
 def test_run_queries_writes_scoped_usage_and_query_complete(tmp_path, monkeypatch):

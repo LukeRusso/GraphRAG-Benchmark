@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from bench_harness.common import ledger, records
+from bench_harness.common.paths import results_dir_for
 from bench_harness.graphrag.profile_settings import extract_graph_settings
 from bench_harness.graphrag.support import corpus_names, load_profile
 from bench_harness.graphrag.variants import (
@@ -62,9 +63,7 @@ def _score_variant_for_query(
     if detail_query_variant:
         return detail_query_variant
     if arm and record_variant:
-        scoped_results = (
-            Path(work) / "results" / arm / record_variant / mode / f"{corpus}.json"
-        )
+        scoped_results = results_dir_for(work, record_variant, mode) / f"{corpus}.json"
         if scoped_results.exists():
             return record_variant
     if arm:

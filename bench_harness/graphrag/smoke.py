@@ -90,7 +90,7 @@ def verify_run(
     elif arm and variant:
         from bench_harness.common.paths import results_dir_for
 
-        path = results_dir_for(work, arm, variant, "local") / f"{corpus}.json"
+        path = results_dir_for(work, variant, "local") / f"{corpus}.json"
     else:
         from bench_harness.common.paths import legacy_results_dir_for
 
@@ -125,7 +125,7 @@ def verify_score(
 
         path = (
             score_out_dir_for(
-                work, judge_label or "vllm-qwen34b", arm, variant, "local", corpus
+                work, judge_label or "vllm-qwen34b", variant, "local", corpus
             )
             / "summary.json"
         )

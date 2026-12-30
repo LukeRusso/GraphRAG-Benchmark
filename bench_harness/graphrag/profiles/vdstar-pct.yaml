@@ -1,4 +1,4 @@
-profile: vdstar-eps033
+profile: vdstar-pct
 serve:
   session: vllm34
   command: "{bench_work}/vllm-venv/bin/vllm serve {bench_work}/models/qwen3-4b-awq --host {bind_host} --port 8000 --max-model-len 16384 --gpu-memory-utilization 0.85 --max-num-seqs 16 --enable-prefix-caching >> {work}/logs/vllm34.log 2>&1"
@@ -32,7 +32,7 @@ indexing:
   cluster_algorithm: "Leiden"
 settings_passthrough:
   cluster_graph:
-    epsilon_levels: [0.33, 0.58, 0.83]
+    epsilon_levels: [0.06, 0.14, 0.33]
     mu: 2
     rho: 0.05
     seed: 42

@@ -329,7 +329,7 @@ def extract_settings_for(profile, metrics_dir, runtime=None):
 
 def arm_config_for(profile, arm):
     """Return downstream settings overrides for an arm name."""
-    algorithms = {"leiden": "Leiden", "vdstar": "VDStar"}
+    algorithms = {"leiden": "Leiden", "vdstar": "VDStar", "random": "Random"}
     overrides = {}
     if isinstance(profile, dict):
         passthrough = profile.get("settings_passthrough")

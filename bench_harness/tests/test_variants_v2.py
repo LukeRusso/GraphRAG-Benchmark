@@ -254,6 +254,49 @@ def test_arm_config_passthrough_algorithm_stays_with_arm():
     assert profile["settings_passthrough"]["cluster_graph"]["algorithm"] == "Leiden"
 
 
+def raw_random_profile():
+    """Return the raw random profile dict with placeholder tokens intact."""
+    profile_path = (
+        Path(__file__).resolve().parent.parent / "graphrag/profiles/random.yaml"
+    )
+    return yaml.safe_load(profile_path.read_text())
+
+
+def test_random_downstream_token_distinct_and_host_independent():
+    """Random tokens differ from leiden/vdstar and ignore host literals."""
+    raw = raw_random_profile()
+    token = "extract-qwen35llama-7b598878"
+    random_token = variants.downstream_variant(raw, "random", token)
+    assert random_token.startswith("random-")
+    assert random_token != variants.downstream_variant(raw, "leiden", token)
+    assert random_token != variants.downstream_variant(raw, "vdstar", token)
+    substituted = substitute(
+        copy.deepcopy(raw),
+        fake_runtime(
+            bind_host="192.168.44.2",
+            bench_work="/data/other/bench-work",
+            work="/data/other/bench-work/work",
+            bench_root="/data/other/bench-work/third_party/GraphRAG-Benchmark",
+        ),
+    )
+    assert variants.downstream_variant(substituted, "random", token) == random_token
+
+
+def test_random_downstream_settings_render_random_cluster_keys():
+    """Downstream YAML carries the Random algorithm and random fields."""
+    profile = raw_random_profile()
+    text, variant = variants.downstream_settings_for(
+        profile, "random", "extract-x/output", "token", "metrics"
+    )
+    rendered = yaml.safe_load(text)
+    assert rendered["cluster_graph"]["algorithm"] == "Random"
+    assert rendered["cluster_graph"]["seed"] == 42
+    assert rendered["cluster_graph"]["top_level_group_count"] == 18
+    assert rendered["cluster_graph"]["split_factor"] == 5
+    assert rendered["cluster_graph"]["minimum_group_size"] == 4
+    assert variant.startswith("random-")
+
+
 def test_downstream_settings_without_passthrough_render_unchanged():
     """Profiles without passthrough render the established downstream YAML."""
     profile = good_profile()

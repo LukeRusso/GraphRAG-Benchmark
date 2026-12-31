@@ -1,5 +1,10 @@
 profile: qwen25-7b-awq-vllm
 llm_concurrent_requests: 16
+serve:
+  session: vllm25
+  command: "{bench_work}/vllm-venv/bin/vllm serve {bench_work}/models/qwen2.5-7b-awq --host {bind_host} --port 8000 --max-model-len 16384 --gpu-memory-utilization 0.85 --max-num-seqs 16 --enable-prefix-caching >> {work}/logs/vllm25.log 2>&1"
+  health_url: "http://{bind_host}:8000/v1/models"
+  metrics: vllm
 roles:
   extraction:
     provider: hosted_vllm

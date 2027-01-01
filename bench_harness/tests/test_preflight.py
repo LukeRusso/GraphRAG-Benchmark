@@ -162,9 +162,10 @@ def test_check_runtime_bench_imports_pass(tmp_path, monkeypatch):
     assert seen[0][0] == [
         runtime.bench_python,
         "-c",
-        "import langchain_core, langchain_openai, pydantic",
+        "import langchain_core, langchain_openai, pydantic, "
+        "Evaluation.generation_eval, Evaluation.retrieval_eval"
     ]
-    assert seen[0][1]["timeout"] == 30
+    assert seen[0][1]["timeout"] == 120
 
 
 def test_check_runtime_bench_imports_fail_names_bench_python(tmp_path, monkeypatch):

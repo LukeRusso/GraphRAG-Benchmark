@@ -92,11 +92,13 @@ def check_runtime(runtime):
             [
                 bench_python,
                 "-c",
-                "import langchain_core, langchain_openai, pydantic",
+                "import langchain_core, langchain_openai, pydantic, "
+                "Evaluation.generation_eval, Evaluation.retrieval_eval",
             ],
             capture_output=True,
             text=True,
-            timeout=30,
+            cwd=str(getattr(runtime, "bench_root", "") or None),
+            timeout=120,
             check=False,
         )
         imports_ok = probe.returncode == 0

@@ -14,9 +14,13 @@ resolve time; the sole derivation site for legacy dirs is
 
 ## First setup on a new machine
 
-1. Clone this repo (branch `bench-harness`) plus the GraphRAG fork; build the
-   two venvs (`python`, `bench_python` in runtime config) and place model
-   binaries under `bench_work` (see `README.md` prerequisites).
+1. Clone this repo (branch `bench-harness`) plus the GraphRAG fork; sync the
+   two venvs and place model binaries under `bench_work`:
+
+   - `python` (GraphRAG): its own `uv sync` (see `README.md` prerequisites).
+   - `bench_python` (bench/Evaluation): from this repo root,
+     `UV_PROJECT_ENVIRONMENT={bench_work}/bench-venv uv sync` (pyproject and
+     lockfile pin the full Evaluation stack).
 2. Copy `deploy/runtime.yaml.example` to `runtime.yaml`, adjust paths/bind host
    for this machine, `export BENCH_RUNTIME=$PWD/deploy/runtime.yaml`.
 3. `deploy/bench.sh setup` — creates the work tree, prepares corpus inputs

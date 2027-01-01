@@ -525,7 +525,7 @@ def test_worker_time_budget_equal_to_timeout_claims(tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(worker, "execute_job", lambda args, job: 0)
-    args = worker_args(tmp_path, time_budget_s=43200)
+    args = worker_args(tmp_path, time_budget_s=259200)
     assert worker.cmd_worker(args) == 0
     assert (job_queue.queue_dirs(tmp_path)["done"] / "job-1.json").exists()
 
@@ -598,6 +598,7 @@ def test_latest_completion_by_job_id_picks_latest(tmp_path):
         tmp_path, stage_event(ts="2026-01-02T00:00:00+00:00", entry_id="entry-2")
     )
     found = records.latest_completion(tmp_path, job_id="job-1")
+    assert found is not None
     assert found["entry_id"] == "entry-2"
     assert records.latest_completion(tmp_path, job_id="job-absent") is None
 
@@ -639,6 +640,7 @@ def test_latest_completion_by_kind_corpus_arm_variant(tmp_path):
         arm="leiden",
         variant="leiden-x",
     )
+    assert found is not None
     assert found["entry_id"] == "entry-2"
 
 
@@ -664,4 +666,5 @@ def test_latest_completion_ignores_nonzero_and_entryless(tmp_path):
         ),
     )
     found = records.latest_completion(tmp_path, job_id="job-1")
+    assert found is not None
     assert found["entry_id"] == "entry-1"

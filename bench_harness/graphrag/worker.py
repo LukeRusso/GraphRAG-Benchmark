@@ -11,7 +11,7 @@ KIND_TIMEOUTS = {
     "build_index": 9125,
     "extract_graph": 7200,
     "build_communities": 7200,
-    "query": 172800,
+    "query": 259200,
     "score": 172800,
 }
 

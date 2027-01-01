@@ -249,12 +249,12 @@ def test_worker_once_without_serve_profile_claims(tmp_path, monkeypatch):
         ("build_index", 9125),
         ("extract_graph", 7200),
         ("build_communities", 7200),
-        ("query", 172800),
+        ("query", 259200),
         ("score", 172800),
     ],
 )
 def test_kind_timeout_matches_measured_sizing(kind, expected_s):
-    """Kind timeouts equal ceil(1.5x measured max) floored at prior values, query and score 48h."""
+    """Kind timeouts equal ceil(1.5x measured max) floored at prior values, query 72h and score 48h."""
     assert worker.KIND_TIMEOUTS[kind] == expected_s
     assert worker._kind_timeout(kind) == expected_s
 
@@ -323,6 +323,7 @@ def test_worker_unresolvable_predecessor_fails_job_once(tmp_path, monkeypatch):
     )
     assert worker.cmd_worker(worker_args(tmp_path, tmp_path)) == 1
     job = pending_job(tmp_path)
+    assert job is not None
     assert job["attempts"] == 1
     assert "missing extract completion record" in job["last_error"]["error"]
     assert job_actions(tmp_path) == ["job_enqueued", "job_claimed", "job_finished"]

@@ -249,12 +249,12 @@ def test_worker_once_without_serve_profile_claims(tmp_path, monkeypatch):
         ("build_index", 9125),
         ("extract_graph", 7200),
         ("build_communities", 7200),
-        ("query", 43200),
+        ("query", 172800),
         ("score", 172800),
     ],
 )
 def test_kind_timeout_matches_measured_sizing(kind, expected_s):
-    """Kind timeouts equal ceil(1.5x measured max) floored at prior values, score 48h."""
+    """Kind timeouts equal ceil(1.5x measured max) floored at prior values, query and score 48h."""
     assert worker.KIND_TIMEOUTS[kind] == expected_s
     assert worker._kind_timeout(kind) == expected_s
 

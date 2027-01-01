@@ -19,26 +19,23 @@ from bench_harness.graphrag.variants import (
 
 def _known_entry(work, **wanted):
     """Return the entry id recorded for wanted stamps, or None."""
-    record = ledger.entry_for(work, **wanted)
+    record = records.latest_completion(
+        work,
+        kind=wanted.get("kind"),
+        corpus=wanted.get("corpus"),
+        arm=wanted.get("arm"),
+        variant=wanted.get("variant"),
+    )
     return record.get("entry_id") if record else None
 
 
 def _known_query(work, corpus, mode, arm):
     """Return (query_entry_id, index_entry_id) from query records, or (None, None)."""
-    found = [
-        record
-        for record in records.read_records(work)
-        if record.get("action") == "stage_completed"
-        and record.get("kind") == "query"
-        and record.get("corpus") == corpus
-        and record.get("mode") == mode
-        and record.get("arm") == arm
-        and record.get("exit_code") == 0
-        and record.get("entry_id")
-    ]
-    if not found:
+    latest = records.latest_completion(
+        work, kind="query", corpus=corpus, arm=arm, mode=mode
+    )
+    if not latest:
         return None, None, None, None
-    latest = found[-1]
     detail = latest.get("detail") if isinstance(latest.get("detail"), dict) else {}
     return (
         latest["entry_id"],
@@ -222,6 +219,7 @@ def _score_variant_for_query(
 
 def stamp_job_params(work, jobs):
     """Stamp already-known predecessor entry ids onto job params, else null."""
+    batch_ids = {job.get("id") for job in jobs}
     for job in jobs:
         params = job.setdefault("params", {})
         kind = job.get("kind")
@@ -235,6 +233,13 @@ def stamp_job_params(work, jobs):
             extract_entry_id = params.get("extract_entry_id") or _known_entry(
                 work, corpus=corpus, kind="extract_graph"
             )
+            if not extract_entry_id and not any(
+                dep in batch_ids for dep in job.get("depends_on") or []
+            ):
+                raise SystemExit(
+                    f"missing extract completion record for {corpus} ({arm}); "
+                    f"refusing to enqueue {job.get('id')}"
+                )
             params["extract_entry_id"] = extract_entry_id
             params["input_entry_id"] = extract_entry_id
             params["entry_id"] = params.get("entry_id") or _known_entry(

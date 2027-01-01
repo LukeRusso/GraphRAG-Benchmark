@@ -72,24 +72,7 @@ def _localise_base_url(url, runtime):
 
 def _latest_completion_record(work, dep_id):
     """Return the latest successful completion record for a dependency job."""
-    found = records.records_for_job(work, dep_id)
-    stage = [
-        record
-        for record in found
-        if record.get("action") == "stage_completed"
-        and record.get("exit_code") == 0
-        and record.get("entry_id")
-    ]
-    if stage:
-        return stage[-1]
-    finished = [
-        record
-        for record in found
-        if record.get("action") == "job_finished"
-        and record.get("exit_code") == 0
-        and record.get("entry_id")
-    ]
-    return finished[-1] if finished else None
+    return records.latest_completion(work, job_id=dep_id)
 
 
 def resolve_predecessor_params(work, job):
@@ -366,11 +349,26 @@ def cmd_worker(args):
             continue
         unhealthy_profile = None
         unhealthy_ticks = 0
+        try:
+            resolved_params = resolve_predecessor_params(args.work, ready[0]) or None
+        except SystemExit as exc:
+            claimed = job_queue.claim(args.work, ready[0], actor=actor)
+            detail = {"exit": 1, "elapsed_s": 0, "error": str(exc)}
+            job = job_queue.fail(args.work, claimed, detail)
+            print(
+                f"failed {job['id']} exit=1 attempts={job['attempts']}",
+                flush=True,
+            )
+            if "BENCH_NO_GIT" not in os.environ:
+                records.commit_work(args.work, f"worker: {job['id']}")
+            if once:
+                return 1
+            continue
         job = job_queue.claim(
             args.work,
             ready[0],
             actor=actor,
-            resolved_params=resolve_predecessor_params(args.work, ready[0]) or None,
+            resolved_params=resolved_params,
         )
         print(f"claimed {job['id']}", flush=True)
         started = time.monotonic()

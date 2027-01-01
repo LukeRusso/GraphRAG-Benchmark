@@ -10,6 +10,7 @@ import yaml
 
 from bench_harness.common import ledger, records
 from bench_harness.common import queue as job_queue
+from bench_harness.common.runtime import RuntimeConfig
 from bench_harness.graphrag import enqueue, stages, variants, worker
 from bench_harness.graphrag.profile_settings import post_extract_settings
 
@@ -409,6 +410,40 @@ def test_enqueue_stamp_job_params_ignores_profile_name(tmp_path):
     assert jobs[1]["params"]["query_entry_id"] == "entry-query-1"
     assert jobs[1]["params"]["index_entry_id"] == "entry-index-1"
     assert jobs[1]["params"]["input_entry_id"] == "entry-index-1"
+
+
+def test_cmd_enqueue_build_without_extract_record_fails_loud(tmp_path):
+    """A build enqueue with no extract record raises and saves no job file."""
+    profile_path = tmp_path / "judge-profile.yaml"
+    profile_path.write_text(yaml.safe_dump(good_profile("judgeprof")))
+    runtime = RuntimeConfig(
+        bind_host="127.0.0.1",
+        bench_work="/home/luke/bench-work",
+        work="/home/luke/bench-work/work",
+        bench_root="/home/luke/bench-work/third_party/GraphRAG-Benchmark",
+        python="/bench-work/python",
+        bench_python="/bench-work/bench-python",
+    )
+    args = SimpleNamespace(
+        work=tmp_path,
+        enqueue_kind="build_communities",
+        only="Novel-X",
+        profile=profile_path,
+        runtime=runtime,
+        arm="vdstar",
+        mode="local",
+        priority=None,
+        concurrency=2,
+        judge_label="vllm-awq7b",
+        judge_mode="API",
+        judge_model="judge-model",
+        base_url="http://127.0.0.1:8000/v1",
+        timeout=300,
+        max_concurrent=2,
+    )
+    with pytest.raises(SystemExit, match="missing extract completion record"):
+        enqueue.cmd_enqueue(args)
+    assert job_queue.list_jobs(tmp_path)["pending"] == []
 
 
 def load_backfill_module():

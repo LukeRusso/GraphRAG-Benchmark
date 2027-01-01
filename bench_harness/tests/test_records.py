@@ -587,3 +587,81 @@ def test_commit_work_warn_only_without_git_repo(tmp_path):
     """commit_work returns False instead of raising outside a git repo."""
     records.append_record(tmp_path, stage_event())
     assert records.commit_work(tmp_path, "test commit") is False
+
+
+def test_latest_completion_by_job_id_picks_latest(tmp_path):
+    """The latest completion for a job id wins over earlier ones."""
+    records.append_record(
+        tmp_path, stage_event(ts="2026-01-01T00:00:00+00:00", entry_id="entry-1")
+    )
+    records.append_record(
+        tmp_path, stage_event(ts="2026-01-02T00:00:00+00:00", entry_id="entry-2")
+    )
+    found = records.latest_completion(tmp_path, job_id="job-1")
+    assert found["entry_id"] == "entry-2"
+    assert records.latest_completion(tmp_path, job_id="job-absent") is None
+
+
+def test_latest_completion_by_kind_corpus_arm_variant(tmp_path):
+    """Stamps filter completions by kind, corpus, arm, and variant."""
+    records.append_record(
+        tmp_path,
+        stage_event(ts="2026-01-01T00:00:00+00:00", entry_id="entry-other"),
+    )
+    records.append_record(
+        tmp_path,
+        stage_event(
+            ts="2026-01-02T00:00:00+00:00",
+            kind="build_communities",
+            arm="leiden",
+            variant="leiden-x",
+            entry_id="entry-1",
+        ),
+    )
+    records.append_record(
+        tmp_path,
+        stage_event(
+            ts="2026-01-03T00:00:00+00:00",
+            kind="build_communities",
+            arm="leiden",
+            variant="leiden-x",
+            entry_id="entry-2",
+        ),
+    )
+    records.append_record(
+        tmp_path,
+        stage_event(ts="2026-01-04T00:00:00+00:00", entry_id="entry-later"),
+    )
+    found = records.latest_completion(
+        tmp_path,
+        kind="build_communities",
+        corpus="Novel-X",
+        arm="leiden",
+        variant="leiden-x",
+    )
+    assert found["entry_id"] == "entry-2"
+
+
+def test_latest_completion_ignores_nonzero_and_entryless(tmp_path):
+    """Non-zero finishes and entry-less records never count as completions."""
+    records.append_record(
+        tmp_path, stage_event(ts="2026-01-01T00:00:00+00:00", entry_id="entry-1")
+    )
+    records.append_record(
+        tmp_path,
+        stage_event(ts="2026-01-02T00:00:00+00:00", entry_id="entry-2", exit_code=1),
+    )
+    records.append_record(
+        tmp_path, stage_event(ts="2026-01-03T00:00:00+00:00", entry_id=None)
+    )
+    records.append_record(
+        tmp_path,
+        stage_event(
+            ts="2026-01-04T00:00:00+00:00",
+            action="job_finished",
+            entry_id="entry-3",
+            exit_code=1,
+        ),
+    )
+    found = records.latest_completion(tmp_path, job_id="job-1")
+    assert found["entry_id"] == "entry-1"

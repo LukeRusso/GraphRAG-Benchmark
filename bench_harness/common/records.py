@@ -156,6 +156,35 @@ def records_for_job(work, job_id):
     return [r for r in read_records(work) if r.get("job_id") == job_id]
 
 
+def latest_completion(
+    work, *, job_id=None, kind=None, corpus=None, arm=None, variant=None, mode=None
+):
+    """Return the latest successful completion record matching the given stamps."""
+    wanted = {
+        "job_id": job_id,
+        "kind": kind,
+        "corpus": corpus,
+        "arm": arm,
+        "variant": variant,
+        "mode": mode,
+    }
+    found = [
+        record
+        for record in read_records(work)
+        if record.get("exit_code") == 0
+        and record.get("entry_id")
+        and all(
+            value is None or record.get(field) == value
+            for field, value in wanted.items()
+        )
+    ]
+    for action in ("stage_completed", "job_finished"):
+        matches = [record for record in found if record.get("action") == action]
+        if matches:
+            return matches[-1]
+    return None
+
+
 def _ledger_entries(records_list):
     """Return the materialised ledger view entries for a record list."""
     best = {}

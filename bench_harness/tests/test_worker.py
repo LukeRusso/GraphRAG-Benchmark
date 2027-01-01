@@ -293,3 +293,81 @@ def test_worker_startup_kills_orphan_orchs_for_recovered_jobs_before_claiming(
         ("kill_orphans", ["job-old"]),
         ("execute", "job-1"),
     ]
+
+
+def finish_dep_job(tmp_path):
+    """Enqueue, claim, and finish the dep-extract job as done."""
+    job_queue.enqueue(tmp_path, job_dict("dep-extract"))
+    claimed = job_queue.claim(tmp_path, "dep-extract", actor="host-me:1")
+    return job_queue.finish(tmp_path, claimed, "done", {"exit": 0, "elapsed_s": 1})
+
+
+def test_worker_unresolvable_predecessor_fails_job_once(tmp_path, monkeypatch):
+    """A job with no resolvable predecessor fails and --once returns 1."""
+    monkeypatch.setenv("BENCH_NO_GIT", "1")
+    finish_dep_job(tmp_path)
+    monkeypatch.setattr(worker, "execute_job", fail_execute)
+    job_queue.enqueue(
+        tmp_path,
+        job_dict(
+            "job-1",
+            kind="build_communities",
+            profile="apiprof",
+            depends_on=["dep-extract"],
+            params={
+                "arm": "leiden",
+                "extract_entry_id": None,
+                "input_entry_id": None,
+            },
+        ),
+    )
+    assert worker.cmd_worker(worker_args(tmp_path, tmp_path)) == 1
+    job = pending_job(tmp_path)
+    assert job["attempts"] == 1
+    assert "missing extract completion record" in job["last_error"]["error"]
+    assert job_actions(tmp_path) == ["job_enqueued", "job_claimed", "job_finished"]
+
+
+def test_worker_resolvable_predecessor_claims_with_stamped_params(
+    tmp_path, monkeypatch
+):
+    """A resolvable predecessor claims the job with stamped params."""
+    monkeypatch.setenv("BENCH_NO_GIT", "1")
+    finish_dep_job(tmp_path)
+    records.append_record(
+        tmp_path,
+        {
+            "action": "stage_completed",
+            "job_id": "dep-extract",
+            "kind": "extract_graph",
+            "corpus": "Novel-X",
+            "entry_id": "entry-extract-1",
+            "exit_code": 0,
+        },
+    )
+    seen = {}
+
+    def fake_execute(args, job):
+        """Record the claimed job params and succeed."""
+        seen["params"] = dict(job["params"])
+        return 0
+
+    monkeypatch.setattr(worker, "execute_job", fake_execute)
+    job_queue.enqueue(
+        tmp_path,
+        job_dict(
+            "job-1",
+            kind="build_communities",
+            profile="apiprof",
+            depends_on=["dep-extract"],
+            params={
+                "arm": "leiden",
+                "extract_entry_id": None,
+                "input_entry_id": None,
+            },
+        ),
+    )
+    assert worker.cmd_worker(worker_args(tmp_path, tmp_path)) == 0
+    assert seen["params"]["extract_entry_id"] == "entry-extract-1"
+    assert seen["params"]["input_entry_id"] == "entry-extract-1"
+    assert (job_queue.queue_dirs(tmp_path)["done"] / "job-1.json").exists()

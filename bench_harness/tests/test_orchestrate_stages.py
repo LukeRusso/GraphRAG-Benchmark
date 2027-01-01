@@ -370,7 +370,7 @@ def test_run_queries_clears_legacy_sidecar_before_created(tmp_path, monkeypatch)
 
 
 def test_run_queries_differing_counts_preserve_sidecar_only(tmp_path, monkeypatch):
-    """Differing counts preserve the sidecar and clear only results."""
+    """Differing counts preserve the sidecar and its result payloads."""
     stub_run(monkeypatch, tmp_path, answers=3)
     seed_sidecar_rows(tmp_path, [{"id": "0"}, {"id": "1"}])
     seed_results_rows(tmp_path, ["0", "1", "2"])
@@ -379,7 +379,7 @@ def test_run_queries_differing_counts_preserve_sidecar_only(tmp_path, monkeypatc
     seen = (
         tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.results_seen"
     ).read_text()
-    assert seen == "False"
+    assert seen == "True"
 
 
 def test_run_queries_preserves_equal_partial_sidecar(tmp_path, monkeypatch):
@@ -392,18 +392,45 @@ def test_run_queries_preserves_equal_partial_sidecar(tmp_path, monkeypatch):
     seen = (
         tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.results_seen"
     ).read_text()
-    assert seen == "False"
+    assert seen == "True"
 
 
 def test_run_queries_clears_results_without_sidecar(tmp_path, monkeypatch):
-    """Results without a sidecar are cleared before the runner starts."""
+    """Results without a sidecar are preserved for the runner."""
     stub_run(monkeypatch, tmp_path, answers=3)
     seed_results_rows(tmp_path, ["0"])
     stages.run_queries(run_args(tmp_path))
     seen = (
         tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.results_seen"
     ).read_text()
-    assert seen == "False"
+    assert seen == "True"
+
+
+def test_sweep_prunes_sidecar_to_payload_ids(tmp_path):
+    """An inconsistent sweep prunes telemetry-only rows and preserves payloads."""
+    results = seed_results_rows(tmp_path, ["0", "1"])
+    sidecar = seed_sidecar_rows(tmp_path, [{"id": "0"}, {"id": "1"}, {"id": "2"}])
+    payloads = stages._sweep_query_outputs(
+        run_args(tmp_path), "Novel-X", results, sidecar, 3
+    )
+    assert payloads == [{"id": "0"}, {"id": "1"}]
+    assert [row["id"] for row in stages._sidecar_rows(sidecar)] == ["0", "1"]
+    assert json.loads(results.read_text()) == payloads
+
+
+def test_merge_result_payloads_unions_by_id(tmp_path):
+    """Post-run merge unions preserved and runner rows, runner winning overlaps."""
+    results = seed_results_rows(tmp_path, ["1", "2"])
+    results.write_text(
+        json.dumps([{"id": "1", "answer": "new"}, {"id": "2", "answer": "new"}])
+    )
+    preserved = [{"id": "0", "answer": "old"}, {"id": "1", "answer": "old"}]
+    merged = stages._merge_result_payloads(results, preserved)
+    by_id = {row["id"]: row for row in merged}
+    assert by_id["0"]["answer"] == "old"
+    assert by_id["1"]["answer"] == "new"
+    assert by_id["2"]["answer"] == "new"
+    assert json.loads(results.read_text()) == merged
 
 
 def test_run_queries_passes_index_entry_id_to_runner(tmp_path, monkeypatch):

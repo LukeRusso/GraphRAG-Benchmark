@@ -223,10 +223,13 @@ def _expected_question_count(args, corpus):
 
 
 def _sweep_query_outputs(args, corpus, results, sidecar, expected_count=None):
-    """Reconcile sidecar and results before a query run."""
+    """Reconcile sidecar and results before a query run, preserving payloads."""
+    import json
+
     if results.exists() and sidecar.exists():
         rows = _sidecar_rows(sidecar)
         recorded = {row["id"] for row in rows if isinstance(row, dict) and "id" in row}
+        payloads = json.loads(results.read_text())
         if (
             expected_count is not None
             and len(recorded) == len(_result_ids(results)) == expected_count
@@ -237,13 +240,21 @@ def _sweep_query_outputs(args, corpus, results, sidecar, expected_count=None):
             )
             sidecar.unlink(missing_ok=True)
             results.unlink(missing_ok=True)
-        else:
-            print(
-                f"preserving sidecar and clearing inconsistent results for {corpus}",
-                flush=True,
-            )
-            results.unlink(missing_ok=True)
-        return
+            return []
+        payload_ids = {
+            row["id"] for row in payloads if isinstance(row, dict) and "id" in row
+        }
+        kept = [
+            row
+            for row in rows
+            if isinstance(row, dict) and row.get("id") in payload_ids
+        ]
+        sidecar.write_text("".join(json.dumps(row) + "\n" for row in kept))
+        print(
+            f"preserving result payloads and pruning sidecar for {corpus}",
+            flush=True,
+        )
+        return payloads
     if sidecar.exists():
         rows = _sidecar_rows(sidecar)
         if _sidecar_resumable(args, _job_for_args(args), sidecar, rows):
@@ -254,10 +265,27 @@ def _sweep_query_outputs(args, corpus, results, sidecar, expected_count=None):
                 flush=True,
             )
             sidecar.unlink(missing_ok=True)
-        return
+        return []
     if results.exists():
-        print(f"clearing results without sidecar for {corpus}", flush=True)
-        results.unlink(missing_ok=True)
+        print(f"preserving result payloads without sidecar for {corpus}", flush=True)
+        return json.loads(results.read_text())
+    return []
+
+
+def _merge_result_payloads(results, preserved):
+    """Merge preserved payload rows into the results file by id, runner rows winning."""
+    import json
+
+    if not preserved and not results.exists():
+        return []
+    rows = json.loads(results.read_text()) if results.exists() else []
+    by_id = {}
+    for row in [*preserved, *rows]:
+        if isinstance(row, dict) and "id" in row:
+            by_id[row["id"]] = row
+    merged = list(by_id.values())
+    results.write_text(json.dumps(merged))
+    return merged
 
 
 def run_queries(args):
@@ -310,7 +338,7 @@ def run_queries(args):
         if args.dry_run:
             continue
         localise_settings(index_dir, runtime)
-        _sweep_query_outputs(
+        preserved_payloads = _sweep_query_outputs(
             args, corpus, results, sidecar, _expected_question_count(args, corpus)
         )
         _ensure_server(profile)
@@ -353,6 +381,7 @@ def run_queries(args):
                 returncode = result.returncode
             except subprocess.TimeoutExpired:
                 returncode = -9
+        _merge_result_payloads(results, preserved_payloads)
         incomplete = False
         if returncode == 0:
             expected = expected_questions(args.bench_root, corpus)

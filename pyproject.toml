@@ -1,0 +1,25 @@
+[project]
+name = "graphrag-benchmark-bench"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "datasets==3.3.2",
+    "Evaluation==0.0.2",
+    "langchain==0.3.26",
+    "langchain_core==0.3.69",
+    "langchain_openai==0.3.28",
+    "langchain_ollama",
+    "numpy==2.5.5",
+    "pydantic==2.11.7",
+    "pyyaml==6.0.4",
+    "ragas==0.2.15",
+    "rouge_score==0.1.2",
+    "json5",
+    "json_repair",
+    "sentence-transformers==6.3.0",
+    "torch==2.15.0",
+    "transformers==5.27.1",
+]
+
+[tool.uv]
+package = false

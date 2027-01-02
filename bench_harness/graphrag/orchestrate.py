@@ -107,7 +107,7 @@ def build_parser():
         "queue_action",
         nargs="?",
         default="list",
-        choices=["list", "update", "delete", "retry", "cancel"],
+        choices=["list", "update", "delete", "retry", "cancel", "clone"],
     )
     queue_p.add_argument("job_id", nargs="?", default=None)
     queue_p.add_argument("--kind", default=None)
@@ -128,6 +128,12 @@ def build_parser():
     queue_p.add_argument("--priority", type=int, default=None)
     queue_p.add_argument("--param", action="append", default=None)
     queue_p.add_argument("--drop-dep-prefix", action="append", default=None)
+    queue_p.add_argument("--judge-label", default=None)
+    queue_p.add_argument("--judge-model", default=None)
+    queue_p.add_argument("--judge-mode", default=None)
+    queue_p.add_argument("--base-url", default=None)
+    queue_p.add_argument("--profile", dest="clone_profile", default=None)
+    queue_p.add_argument("--corpus", default=None)
     worker_p = sub.add_parser("worker")
     worker_p.add_argument("--poll-seconds", type=int, default=15)
     worker_p.add_argument("--once", action="store_true")

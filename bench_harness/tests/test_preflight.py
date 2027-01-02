@@ -370,6 +370,21 @@ def test_run_preflight_broken_profile_reports_settings_failure(tmp_path):
     assert by_name(report)["profile:indexing"].ok is False
 
 
+def test_run_preflight_bare_profile_stem_resolves(tmp_path, monkeypatch):
+    """A bare profile stem resolves to profiles/{stem}.yaml under the bench root."""
+    from dataclasses import replace
+    from pathlib import Path
+
+    stub_bench_imports(monkeypatch)
+    bench_root = Path(__file__).resolve().parents[2]
+    runtime = replace(good_runtime(tmp_path), bench_root=str(bench_root))
+    report = run_preflight("qwen34b", runtime, env={}, healthy_fn=lambda url: True)
+    assert by_name(report)["profile:load"].ok is True
+    assert by_name(report)["profile:load"].detail.endswith(
+        "bench_harness/graphrag/profiles/qwen34b.yaml"
+    )
+
+
 def test_run_preflight_missing_file_fails_load(tmp_path):
     """A missing profile path fails the load check without raising."""
     report = run_preflight(tmp_path / "absent.yaml", good_runtime(tmp_path), env={})

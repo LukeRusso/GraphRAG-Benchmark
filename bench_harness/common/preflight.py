@@ -295,6 +295,22 @@ def check_machine(runtime, profile):
     return checks
 
 
+def _resolve_profile_path(profile_path, runtime):
+    """Resolve a bare profile stem to profiles/{stem}.yaml under the bench root."""
+    from pathlib import Path
+
+    path = Path(profile_path)
+    if path.exists() or "/" in str(profile_path) or "\\" in str(profile_path):
+        return path
+    bench_root = (
+        getattr(runtime, "bench_root", "") or Path(__file__).resolve().parents[2]
+    )
+    profiles = Path(bench_root) / "bench_harness" / "graphrag" / "profiles"
+    if path.suffix in (".yaml", ".yml"):
+        return profiles / path.name
+    return profiles / f"{path.name}.yaml"
+
+
 def run_preflight(
     profile_path=None,
     runtime=None,
@@ -318,12 +334,14 @@ def run_preflight(
         return PreflightReport(checks)
     if profile_path is None:
         return PreflightReport(checks)
+    resolved = Path(profile_path)
     try:
-        profile = substitute(yaml.safe_load(Path(profile_path).read_text()), runtime)
+        resolved = _resolve_profile_path(profile_path, runtime)
+        profile = substitute(yaml.safe_load(resolved.read_text()), runtime)
     except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
         checks.append(_check("profile:load", False, f"{type(exc).__name__}: {exc}"))
         return PreflightReport(checks)
-    checks.append(_check("profile:load", True, str(profile_path)))
+    checks.append(_check("profile:load", True, str(resolved)))
     checks.extend(check_tokens(profile))
     checks.extend(check_profile_structure(profile))
     if isinstance(profile, dict):

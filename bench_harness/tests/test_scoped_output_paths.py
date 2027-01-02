@@ -335,6 +335,71 @@ def test_run_score_legacy_mismatched_results_sha_scores_new_dir(tmp_path, monkey
     )
 
 
+def _append_query_record(tmp_path, output_sha256):
+    """Append the pinned query record for score_args to the tmp ledger."""
+    from bench_harness.common import ledger
+
+    ledger.append_entry(
+        tmp_path,
+        {
+            "kind": "query",
+            "corpus": "Novel-X",
+            "arm": "leiden",
+            "profile": "x",
+            "variant": "leiden-downstream-x",
+            "settings_sha256": "a" * 64,
+            "extract_identity": "b" * 64,
+            "entry_id": "entry-query-1",
+            "path": "results/leiden/leiden-downstream-x/global/Novel-X.json",
+            "exit_code": 0,
+            "output_sha256": output_sha256,
+        },
+    )
+
+
+def test_run_score_refuses_mismatched_query_output(tmp_path, monkeypatch):
+    """A pinned query record whose output hash differs fails before scoring."""
+    stub_run(monkeypatch, tmp_path, answers=3)
+    results = tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.json"
+    results.parent.mkdir(parents=True)
+    results.write_text(json.dumps([{"id": "0"}]))
+    _append_query_record(tmp_path, "0" * 64)
+
+    def fail_run(cmd, **kwargs):
+        """Fail when scoring starts despite the output mismatch."""
+        raise AssertionError(f"score wrapper invoked: {cmd}")
+
+    monkeypatch.setattr("subprocess.run", fail_run)
+    with pytest.raises(SystemExit, match="identity output mismatch"):
+        stages.run_score(score_args(tmp_path))
+
+
+def test_run_score_accepts_matching_query_output(tmp_path, monkeypatch):
+    """A pinned query record whose output hash matches scores normally."""
+    from bench_harness.graphrag.variants import identity_output_sha256_for
+
+    stub_run(monkeypatch, tmp_path, answers=3)
+    results = tmp_path / "results/leiden/leiden-downstream-x/global/Novel-X.json"
+    results.parent.mkdir(parents=True)
+    results.write_text(json.dumps([{"id": "0"}]))
+    _append_query_record(tmp_path, identity_output_sha256_for("query", results))
+    (tmp_path / "logs").mkdir(parents=True)
+    invoked_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        """Record the wrapper call and write a scoped summary."""
+        invoked_cmds.append(cmd)
+        out_dir = Path(cmd[cmd.index("--out-dir") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "summary.json").write_text("{}")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(stages, "_ensure_server", lambda profile: None)
+    monkeypatch.setattr("subprocess.run", fake_run)
+    stages.run_score(score_args(tmp_path))
+    assert len(invoked_cmds) == 1
+
+
 def test_stale_sidecars_scoped_arm_variant_path(tmp_path):
     """A scoped query job's sidecar is looked up under arm and variant."""
     from bench_harness.common import watchdog

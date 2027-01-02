@@ -32,6 +32,7 @@ from bench_harness.graphrag.variants import (
     entry_id_for,
     identity_output_sha256_for,
     localise_settings,
+    verify_identity_output,
 )
 
 
@@ -525,6 +526,14 @@ def run_score(args):
         if not results.exists():
             print(f"skip missing results {corpus} ({results})")
             continue
+        query_entry_id = getattr(args, "query_entry_id", None)
+        if query_entry_id:
+            query_record = ledger.lookup_entry(args.work, query_entry_id)
+            if query_record is not None and query_record.get("corpus") in (
+                None,
+                corpus,
+            ):
+                verify_identity_output(query_record, results)
         out_dir = score_out_dir_for(
             args.work, args.judge_label, query_variant, args.mode, corpus
         )

@@ -114,6 +114,31 @@ def check_runtime(runtime):
     return checks
 
 
+def check_queue_predecessors(runtime):
+    """Check every pending job resolves its predecessor params."""
+    from bench_harness.common import queue
+    from bench_harness.graphrag import worker
+
+    pending = queue.list_jobs(runtime.work)["pending"]
+    if not pending:
+        return [_check("queue:predecessors", True, "0 pending jobs")]
+    failures = []
+    for job in pending:
+        try:
+            worker.resolve_predecessor_params(runtime.work, job)
+        except (
+            AttributeError,
+            KeyError,
+            OSError,
+            SystemExit,
+            TypeError,
+            ValueError,
+        ) as exc:
+            failures.append(f"{job.get('id')}: {exc}")
+    detail = "; ".join(failures[:5]) if failures else f"{len(pending)} pending jobs"
+    return [_check("queue:predecessors", not failures, detail)]
+
+
 def check_tokens(profile):
     """Check that no runtime placeholder tokens remain in a profile."""
     tokens = leftover_tokens(profile)
@@ -271,7 +296,13 @@ def check_machine(runtime, profile):
 
 
 def run_preflight(
-    profile_path=None, runtime=None, *, env=None, require_server=False, healthy_fn=None
+    profile_path=None,
+    runtime=None,
+    *,
+    env=None,
+    require_server=False,
+    healthy_fn=None,
+    queue_only=False,
 ):
     """Run runtime checks and, when a profile path is given, profile checks."""
     from pathlib import Path
@@ -282,6 +313,9 @@ def run_preflight(
 
     runtime = load_runtime() if runtime is None else runtime
     checks = list(check_runtime(runtime))
+    checks.extend(check_queue_predecessors(runtime))
+    if queue_only:
+        return PreflightReport(checks)
     if profile_path is None:
         return PreflightReport(checks)
     try:
@@ -311,9 +345,13 @@ def main(argv=None):
     parser.add_argument("--profile", type=Path, default=None)
     parser.add_argument("--runtime", default=None)
     parser.add_argument("--require-server", action="store_true")
+    parser.add_argument("--queue-only", action="store_true")
     args = parser.parse_args(argv)
     report = run_preflight(
-        args.profile, load_runtime(args.runtime), require_server=args.require_server
+        args.profile,
+        load_runtime(args.runtime),
+        require_server=args.require_server,
+        queue_only=args.queue_only,
     )
     for c in report.checks:
         print(f"{'PASS' if c.ok else 'FAIL'} {c.name}: {c.detail}".rstrip())

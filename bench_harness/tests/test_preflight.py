@@ -4,11 +4,12 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from bench_harness.common import preflight
+from bench_harness.common import preflight, queue
 from bench_harness.common.preflight import (
     CheckResult,
     check_env,
     check_profile_structure,
+    check_queue_predecessors,
     check_runtime,
     check_server,
     check_tokens,
@@ -163,7 +164,7 @@ def test_check_runtime_bench_imports_pass(tmp_path, monkeypatch):
         runtime.bench_python,
         "-c",
         "import langchain_core, langchain_openai, pydantic, "
-        "Evaluation.generation_eval, Evaluation.retrieval_eval"
+        "Evaluation.generation_eval, Evaluation.retrieval_eval",
     ]
     assert seen[0][1]["timeout"] == 120
 
@@ -378,11 +379,69 @@ def test_run_preflight_missing_file_fails_load(tmp_path):
 
 
 def test_run_preflight_without_profile_checks_runtime_only(tmp_path, monkeypatch):
-    """Omitting the profile path runs only the runtime checks."""
+    """Omitting the profile path runs only runtime and queue checks."""
     stub_bench_imports(monkeypatch)
     report = run_preflight(runtime=good_runtime(tmp_path))
     assert report.ok is True
-    assert all(c.name.startswith("runtime:") for c in report.checks)
+    assert all(
+        c.name.startswith("runtime:") or c.name == "queue:predecessors"
+        for c in report.checks
+    )
+    assert by_name(report)["queue:predecessors"].detail == "0 pending jobs"
+
+
+def test_check_queue_predecessors_pending_build_without_record_fails(tmp_path):
+    """A pending build job without an extract record fails naming the job."""
+    runtime = good_runtime(tmp_path)
+    queue.enqueue(
+        runtime.work,
+        {
+            "id": "arm-1",
+            "kind": "build_communities",
+            "corpus": "Novel-X",
+            "profile": "testprof",
+            "depends_on": ["dep-extract"],
+            "params": {"arm": "leiden"},
+        },
+    )
+    result = check_queue_predecessors(runtime)[0]
+    assert result.name == "queue:predecessors"
+    assert result.ok is False
+    assert "arm-1" in result.detail
+    assert "missing extract completion record" in result.detail
+
+
+def test_check_queue_predecessors_stamped_extract_entry_passes(tmp_path):
+    """A pending job with a stamped extract_entry_id passes."""
+    runtime = good_runtime(tmp_path)
+    queue.enqueue(
+        runtime.work,
+        {
+            "id": "arm-1",
+            "kind": "build_communities",
+            "corpus": "Novel-X",
+            "profile": "testprof",
+            "depends_on": ["dep-extract"],
+            "params": {"arm": "leiden", "extract_entry_id": "entry-extract-stamped"},
+        },
+    )
+    result = check_queue_predecessors(runtime)[0]
+    assert result.name == "queue:predecessors"
+    assert result.ok is True
+    assert result.detail == "1 pending jobs"
+
+
+def test_run_preflight_queue_only_returns_runtime_and_queue(tmp_path, monkeypatch):
+    """Queue-only preflight returns runtime plus queue checks even with a profile."""
+    stub_bench_imports(monkeypatch)
+    runtime = good_runtime(tmp_path)
+    path = write_profile(tmp_path, good_profile())
+    report = run_preflight(path, runtime, env={}, queue_only=True)
+    assert report.ok is True
+    assert all(
+        c.name.startswith("runtime:") or c.name == "queue:predecessors"
+        for c in report.checks
+    )
 
 
 def test_report_failures():

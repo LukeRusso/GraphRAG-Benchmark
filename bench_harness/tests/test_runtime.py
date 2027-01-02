@@ -144,3 +144,31 @@ def test_watchdog_legacy_fallback_none_without_runtime(monkeypatch):
         }
     }
     assert watchdog.desired_server(profile) is None
+
+
+def test_profile_serve_sessions_unique_per_command():
+    """Each serve command has one session and each session one command."""
+    by_command = {}
+    by_session = {}
+    for path in sorted(PROFILES.glob("*.yaml")):
+        profile = yaml.safe_load(path.read_text()) or {}
+        serve = profile.get("serve") if isinstance(profile, dict) else None
+        if not isinstance(serve, dict):
+            continue
+        by_command.setdefault(serve["command"], set()).add(serve["session"])
+        by_session.setdefault(serve["session"], set()).add(serve["command"])
+    assert by_command
+    assert by_session
+    assert all(len(sessions) == 1 for sessions in by_command.values())
+    assert all(len(commands) == 1 for commands in by_session.values())
+    qwen34b32 = yaml.safe_load((PROFILES / "qwen34b32.yaml").read_text())
+    assert qwen34b32["serve"]["session"] == "vllm34-32k"
+
+
+def test_qwen25_expected_model_matches_reader_role():
+    """The qwen25 serve command expects the judge reader role model."""
+    profile = yaml.safe_load((PROFILES / "qwen25-7b-awq-vllm.yaml").read_text())
+    assert (
+        watchdog._expected_model(profile["serve"]["command"])
+        == profile["roles"]["reader"]["model"]
+    )

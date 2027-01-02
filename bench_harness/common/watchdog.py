@@ -17,6 +17,7 @@ from bench_harness.common.served_metrics import VllmBackend, backend_for
 SERVER_SESSIONS = (
     "vllm",
     "vllm34",
+    "vllm34-32k",
     "vllm25",
     "llamasrv35",
     "llamasrv-gemma",

@@ -180,6 +180,66 @@ def enqueue(work, job):
     return outcome
 
 
+def clone_job(
+    work,
+    source,
+    overrides=None,
+    *,
+    judge_label=None,
+    judge_model=None,
+    judge_mode=None,
+    base_url=None,
+    priority=None,
+    profile=None,
+    corpus=None,
+    arm=None,
+    mode=None,
+):
+    """Deep-copy a job with overrides applied, reset its run state, and enqueue it."""
+    cloned = copy.deepcopy(source)
+    if not isinstance(cloned.get("params"), dict):
+        cloned["params"] = {}
+    for key, value in (overrides or {}).items():
+        if key == "params" and isinstance(value, dict):
+            cloned["params"].update(copy.deepcopy(value))
+        else:
+            cloned[key] = copy.deepcopy(value)
+    params = cloned["params"]
+    if judge_label is not None:
+        params["judge_label"] = judge_label
+    if judge_model is not None:
+        params["judge_model"] = judge_model
+    if judge_mode is not None:
+        params["judge_mode"] = judge_mode
+    if base_url is not None:
+        params["base_url"] = base_url
+    if priority is not None:
+        cloned["priority"] = priority
+    if profile is not None:
+        cloned["profile"] = profile
+    if corpus is not None:
+        cloned["corpus"] = corpus
+        if "corpus" in params:
+            params["corpus"] = corpus
+    if arm is not None:
+        params["arm"] = arm
+        if "arm" in cloned:
+            cloned["arm"] = arm
+    if mode is not None:
+        params["mode"] = mode
+        if "mode" in cloned:
+            cloned["mode"] = mode
+    cloned["depends_on"] = []
+    cloned["attempts"] = 0
+    cloned["started_at"] = None
+    cloned["finished_at"] = None
+    cloned["last_error"] = None
+    cloned["result"] = None
+    cloned.pop("cancelled_at", None)
+    cloned["created"] = _now_ts()
+    return enqueue(work, cloned)
+
+
 def list_jobs(work):
     """Return jobs grouped by queue state."""
     ensure_dirs(work)

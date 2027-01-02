@@ -46,8 +46,12 @@ Usage: bench.sh <command> [args]
       Queue extract_graph/build_communities/query/score DAG (priorities 100/50/40/40/30/30,
       judge taken from the profile's reader role; extract_graph uses --extract-profile
       (default bench_harness/graphrag/profiles/qwen35llama.yaml), other kinds use --profile).
-  queue list|update|delete [JOB_ID] [--kind K] [--contains S] [--state S] [--all] [--dry-run]
+  queue list|update|delete|clone [JOB_ID] [--kind K] [--contains S] [--state S] [--all] [--dry-run]
       Queue operations (legacy: queue cancel|retry <job-id>).
+      clone <JOB_ID> [--judge-label L] [--judge-model M] [--judge-mode API] [--base-url U]
+      [--priority N] [--profile P] [--corpus C] [--dry-run]
+      Clone a job in any state with cleared dependencies and reset run state; score clones
+      rebuild their id from corpus, arm, mode, judge label, and variant.
   ledger list|merge [PATH]
       List the work ledger or merge another host ledger file into it.
   status

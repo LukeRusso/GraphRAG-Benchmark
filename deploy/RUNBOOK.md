@@ -187,13 +187,23 @@ between hosts (it moves queue state deliberately, at a job boundary).
 git-tracked set inside `work/` (see `setup.sh`); queue dirs and the ledger
 view are not tracked — records mirror them.
 
-Stage records, manifests and selected corpus indexes from another host,
+Stage indexes, scoped results, manifests and records from another host,
 then verify pending predecessors before enqueueing anything:
 
 ```bash
 deploy/bench.sh stage-from --from USER@HOST --from-work /path/to/source-work --corpus Novel-4128 --corpus Medical
 deploy/bench.sh preflight --queue-only
 ```
+
+Per corpus it syncs `indexes/{corpus}/`, then scoped results only —
+`results/{arm}/{variant}/{mode}/{corpus}.json` for arms
+leiden/vdstar/random × modes local/global, preserving token
+(variant) dirs. Flat legacy `results/{local,global}/` is never synced:
+those paths collide across hosts with different content, and the
+score stage reads scoped paths only. Order is indexes → scoped
+results → manifests → records **last**, because records gate stage
+readiness on the destination — indexes and results must already be
+in place before records arrive.
 
 See experimentDesign/bench-harness/11-operations-sop.md in the docs repo.
 

@@ -74,9 +74,10 @@ BENCH_PYTHON="$(read_key bench_python)"
 
 rsync_retry() {
   local src="$1" dst="$2"
+  shift 2
   local attempt=1
   while [ "$attempt" -le 3 ]; do
-    if run rsync -a --timeout=30 -e 'ssh -o ConnectTimeout=15' "$FROM_HOST:$FROM_WORK/$src" "$dst/"; then
+    if run rsync -a --timeout=30 "$@" -e 'ssh -o ConnectTimeout=15' "$FROM_HOST:$FROM_WORK/$src" "$dst/"; then
       return 0
     fi
     if [ "$attempt" = "3" ]; then
@@ -90,13 +91,21 @@ rsync_retry() {
   exit 1
 }
 
-run mkdir -p "$WORK/records" "$WORK/manifests"
-rsync_retry "records/" "$WORK/records"
-rsync_retry "manifests/" "$WORK/manifests"
 for corpus in "${CORPORA[@]}"; do
   run mkdir -p "$WORK/indexes/$corpus"
   rsync_retry "indexes/$corpus/" "$WORK/indexes/$corpus"
+  for arm in leiden vdstar random; do
+    for mode in local global; do
+      run mkdir -p "$WORK/results/$arm"
+      rsync_retry "results/$arm/" "$WORK/results/$arm" \
+        --include='*/' --include="*/$mode/$corpus.json" --exclude='*'
+    done
+  done
 done
+run mkdir -p "$WORK/manifests"
+rsync_retry "manifests/" "$WORK/manifests"
+run mkdir -p "$WORK/records"
+rsync_retry "records/" "$WORK/records"
 
 (cd "$REPO_ROOT" && run "$BENCH_PYTHON" -m bench_harness.common.preflight --queue-only --runtime "$RUNTIME_FILE")
 

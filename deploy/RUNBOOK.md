@@ -205,6 +205,31 @@ results → manifests → records **last**, because records gate stage
 readiness on the destination — indexes and results must already be
 in place before records arrive.
 
+### Hub push from the laptop
+
+The laptop is the only initiator that reaches both hosts (VM is
+UniVPN-only, desktop is Tailscale), so `stage-from` cannot source
+from the laptop Tier-2 hub to the VM. Push from the laptop instead:
+
+```bash
+deploy/hub_push.sh --host vm --corpus Novel-25646 [--corpus NAME]... [--dry-run] [--tier2-dir DIR]
+deploy/hub_push.sh --host desktop --corpus Novel-25646
+```
+
+Hosts are fixed: `desktop` is `lru@100.111.32.94` (work
+`/home/lru/bench-work/work`), `vm` is `lrrus@172.26.145.9` (work
+`/home/student.unimelb.edu.au/lrrus/masters/bench-work/work`). The
+source is the Tier-2 mirror under `$BENCH_DATA_TIER2` or
+`~/bench-data-tier2` (subdir `desktop`/`vm` per host; `--tier2-dir`
+overrides). Per corpus: `indexes/{corpus}/` whole, then scoped
+results only (same arms/modes and include filters as `stage-from`),
+then `manifests/` whole, then `records/` **last** — records gate
+stage readiness on the destination. It then runs destination
+preflight (`--queue-only`) over SSH, reading `bench_python` and the
+runtime from the destination `deploy/runtime.yaml`. It never syncs
+`queue/`, `logs/`, flat `results/{local,global}/`, `scores/`,
+`inputs/`, or any `runtime.yaml`.
+
 See experimentDesign/bench-harness/11-operations-sop.md in the docs repo.
 
 Tier-1/Tier-2 sync tooling, the aggregator store, and the dashboard

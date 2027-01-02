@@ -187,6 +187,16 @@ between hosts (it moves queue state deliberately, at a job boundary).
 git-tracked set inside `work/` (see `setup.sh`); queue dirs and the ledger
 view are not tracked — records mirror them.
 
+Stage records, manifests and selected corpus indexes from another host,
+then verify pending predecessors before enqueueing anything:
+
+```bash
+deploy/bench.sh stage-from --from USER@HOST --from-work /path/to/source-work --corpus Novel-4128 --corpus Medical
+deploy/bench.sh preflight --queue-only
+```
+
+See experimentDesign/bench-harness/11-operations-sop.md in the docs repo.
+
 Tier-1/Tier-2 sync tooling, the aggregator store, and the dashboard
 now live in the separate `masters-graphrag-dashboard` repo
 (`git@github.com:LukeRusso/masters-graphrag-dashboard.git`; Tier-1 data

@@ -38,6 +38,8 @@ Usage: bench.sh <command> [args]
 
   setup [--install-units] [--dry-run] [--runtime=FILE]
       Create work dirs, sync bench and graphrag venvs from lockfiles, and prepare corpus inputs (see deploy/setup.sh).
+  stage-from --from USER@HOST --from-work PATH --corpus NAME [--corpus NAME]... [--dry-run] [--runtime=FILE]
+      Rsync records, manifests and selected corpus indexes from another host, then verify pending predecessors (see deploy/stage_from.sh).
   preflight [--profile NAME]... [--require-server]
       Verify runtime, venvs, models, datasets, GPU, disk, settings. Exit 1 on FAIL.
   enqueue [--profile=PATH] [--extract-profile=PATH] [--arm=leiden] [--only=CORPUS] [--judge-label=L] [--dry-run]
@@ -134,6 +136,7 @@ CMD="${1:-}"
 [ $# -gt 0 ] && shift
 case "$CMD" in
   setup) exec "$SCRIPT_DIR/setup.sh" "$@" ;;
+  stage-from) exec "$SCRIPT_DIR/stage_from.sh" "$@" ;;
   install-units) exec "$SCRIPT_DIR/setup.sh" --install-units "$@" ;;
   preflight)
     if [ $# -eq 0 ]; then

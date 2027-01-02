@@ -247,83 +247,11 @@ def run_update(args, matched, retry, cancel, param_plan):
         update_one(args, state, job, param_plan)
 
 
-def clone_target_id(source, args):
-    """Return the job id a clone of source will be enqueued under."""
-    if source.get("kind") != "score":
-        return f"{source['id']}-clone"
-    params = source.get("params") if isinstance(source.get("params"), dict) else {}
-    corpus = (
-        getattr(args, "corpus", None) or source.get("corpus") or params.get("corpus")
-    )
-    arm = params.get("arm") or source.get("arm")
-    mode = params.get("mode") or source.get("mode")
-    judge_label = (
-        getattr(args, "judge_label", None)
-        or params.get("judge_label")
-        or source.get("judge_label")
-    )
-    return f"score-{corpus}-{arm}-{mode}-{judge_label}-{source.get('variant')}"
-
-
-def clone_overridden_fields(args):
-    """Return display strings for every clone override given on the command line."""
-    fields = []
-    for attr, label in (
-        ("judge_label", "params.judge_label"),
-        ("judge_model", "params.judge_model"),
-        ("judge_mode", "params.judge_mode"),
-        ("base_url", "params.base_url"),
-        ("priority", "priority"),
-        ("clone_profile", "profile"),
-        ("corpus", "corpus"),
-    ):
-        value = getattr(args, attr, None)
-        if value is not None:
-            fields.append(f"{label}={value}")
-    return fields
-
-
-def run_clone(args):
-    """Clone one job by id, or only report the would-be clone under --dry-run."""
-    from bench_harness.common import queue as job_queue
-
-    source_id = getattr(args, "job_id", None)
-    if not source_id:
-        raise SystemExit("queue clone requires a JOB_ID")
-    state, path = job_queue.find_job(args.work, source_id)
-    if state is None:
-        raise SystemExit(f"queue clone: job not found: {source_id}")
-    source = job_queue.load_job(path)
-    new_id = clone_target_id(source, args)
-    if getattr(args, "dry_run", False):
-        print(f"{new_id}: would-clone from {source_id}")
-        overridden = clone_overridden_fields(args)
-        if overridden:
-            print(f"  overrides: {', '.join(overridden)}")
-        return
-    outcome = job_queue.clone_job(
-        args.work,
-        source,
-        overrides={"id": new_id},
-        judge_label=getattr(args, "judge_label", None),
-        judge_model=getattr(args, "judge_model", None),
-        judge_mode=getattr(args, "judge_mode", None),
-        base_url=getattr(args, "base_url", None),
-        priority=getattr(args, "priority", None),
-        profile=getattr(args, "clone_profile", None),
-        corpus=getattr(args, "corpus", None),
-    )
-    print(f"{new_id}: {outcome}")
-
-
 def cmd_queue(args):
-    """Dispatch queue list/update/delete/clone, with retry/cancel as update aliases."""
+    """Dispatch queue list/update/delete, with retry/cancel as update aliases."""
     from bench_harness.common import queue as job_queue
 
     action = getattr(args, "queue_action", None) or "list"
-    if action == "clone":
-        run_clone(args)
-        return
     retry = bool(getattr(args, "retry", False)) or action == "retry"
     cancel = bool(getattr(args, "cancel", False)) or action == "cancel"
     verb = "update" if action in ("update", "retry", "cancel") else action

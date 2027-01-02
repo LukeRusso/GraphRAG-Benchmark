@@ -46,9 +46,10 @@ BENCH_WORK="$(read_key bench_work)"
 WORK="$(read_key work)"
 BENCH_ROOT="$(read_key bench_root)"
 PYTHON_BIN="$(read_key python)"
+BENCH_PYTHON="$(read_key bench_python)"
 
 echo "runtime file: $RUNTIME_FILE"
-echo "bind_host=$BIND_HOST bench_work=$BENCH_WORK work=$WORK bench_root=$BENCH_ROOT python=$PYTHON_BIN"
+echo "bind_host=$BIND_HOST bench_work=$BENCH_WORK work=$WORK bench_root=$BENCH_ROOT python=$PYTHON_BIN bench_python=$BENCH_PYTHON"
 [ -n "${SLURM_JOB_ID:-}" ] && echo "platform: Spartan (SLURM_JOB_ID=$SLURM_JOB_ID)" || echo "platform: local (systemd/tmux expected)"
 command -v tmux >/dev/null || echo "warning: tmux not found (needed for in-session servers)"
 command -v systemctl >/dev/null || echo "warning: systemctl not found (watchdog units unavailable here)"
@@ -91,6 +92,24 @@ if [ ! -f "$WORK/.gitignore" ]; then
 !.gitignore
 GITIGNORE
   fi
+fi
+
+UV_BIN="$(command -v uv || true)"
+if [ -z "$UV_BIN" ] && [ -x "$HOME/.local/bin/uv" ]; then
+  UV_BIN="$HOME/.local/bin/uv"
+fi
+if [ -z "$UV_BIN" ]; then
+  echo "error: uv not found (install uv or place it at ~/.local/bin/uv)" >&2
+  exit 1
+fi
+BENCH_VENV="$(dirname "$(dirname "$BENCH_PYTHON")")"
+GRAPHRAG_ROOT="$(dirname "$(dirname "$(dirname "$PYTHON_BIN")")")"
+if [ "$DRY_RUN" = "1" ]; then
+  echo "dry-run: (cd $REPO_ROOT && UV_PROJECT_ENVIRONMENT=$BENCH_VENV $UV_BIN sync)"
+  echo "dry-run: (cd $GRAPHRAG_ROOT && $UV_BIN sync --all-packages)"
+else
+  (cd "$REPO_ROOT" && UV_PROJECT_ENVIRONMENT="$BENCH_VENV" "$UV_BIN" sync)
+  (cd "$GRAPHRAG_ROOT" && "$UV_BIN" sync --all-packages)
 fi
 
 if [ -f "$BENCH_ROOT/Datasets/Corpus/novel.json" ]; then

@@ -37,7 +37,7 @@ usage() {
 Usage: bench.sh <command> [args]
 
   setup [--install-units] [--dry-run] [--runtime=FILE]
-      Create work dirs and prepare corpus inputs (see deploy/setup.sh).
+      Create work dirs, sync bench and graphrag venvs from lockfiles, and prepare corpus inputs (see deploy/setup.sh).
   preflight [--profile NAME]... [--require-server]
       Verify runtime, venvs, models, datasets, GPU, disk, settings. Exit 1 on FAIL.
   enqueue [--profile=PATH] [--extract-profile=PATH] [--arm=leiden] [--only=CORPUS] [--judge-label=L] [--dry-run]

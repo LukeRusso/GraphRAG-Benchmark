@@ -19,6 +19,7 @@ SERVER_SESSIONS = (
     "vllm34",
     "vllm34-32k",
     "vllm25",
+    "vllm-gemma4",
     "llamasrv35",
     "llamasrv-gemma",
     "llamasrv",
